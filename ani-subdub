@@ -1,0 +1,375 @@
+#!/bin/sh
+# ani-subdub: stream an anime episode in mpv with the video and subtitles of the
+# subbed release and the audio of the dubbed release. Nothing is downloaded.
+#
+# The scraping code (miruro) is loaded at runtime from the installed ani-cli,
+# so fixes to its scraper reach this tool when ani-cli is updated.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+# Parts adapted from ani-cli (https://github.com/pystardust/ani-cli), GPL-3.0.
+
+version_number="0.1.0"
+
+die() {
+    printf "\33[2K\r\033[1;31m%s\033[0m\n" "$*" >&2
+    exit 1
+}
+
+help_info() {
+    printf "
+    Usage:
+      %s [options] [query]
+
+    Plays the video and English subtitles of the sub version together with
+    the audio of the dub version (like ani-cli --dub), streamed in mpv.
+
+    Options:
+      -e, --episode, -r, --range <ep>
+        Episode or range to play, e.g. 5, 5-8, \"5 6\", -1 (latest)
+      -S, --select-nth <n>
+        Take the nth search result without asking
+      -q, --quality <q>
+        Video quality of the sub stream: best (default), worst, 1080p, 720p...
+      -s, --server <name>
+        Preferred server for the sub stream (e.g. HD-1, VidPlay)
+      -a, --audio-delay <sec>
+        Shift the dub audio, e.g. 0.5 or -1.2 (mpv keys ctrl++ / ctrl+- also work)
+      --no-subs
+        Do not load subtitles
+      --no-detach
+        Keep mpv in the foreground (always the case for ranges)
+      --no-history
+        Do not record the episode in ani-cli's history
+      --rofi | --dmenu
+        Menu program instead of fzf
+      --debug
+        Print the chosen links instead of playing
+      -V, --version | -h, --help
+
+    Environment:
+      ANI_CLI_PATH            path to ani-cli (default: found in PATH)
+      ANI_CLI_PLAYER_FLAGS    extra mpv flags
+      ANI_CLI_QUALITY, ANI_CLI_MENU, ANI_CLI_MENU_FLAGS, ANI_CLI_HIST_DIR
+                              same meaning as in ani-cli
+
+    Examples:
+      %s frieren -e 1
+      %s -q 720p -S 1 blue lock -e 5-6
+      %s -a 0.3 cyberpunk edgerunners
+    \n" "${0##*/}" "${0##*/}" "${0##*/}" "${0##*/}"
+    exit 0
+}
+
+# --- load ani-cli -----------------------------------------------------------
+
+ani_cli="${ANI_CLI_PATH:-$(command -v ani-cli)}"
+[ -r "$ani_cli" ] || die "ani-cli not found. Install it or set ANI_CLI_PATH."
+
+# Everything from "# UI" up to "# PLAYING" is function definitions only
+# (menu, nth, info, dep_ch_failover, miruro_*, select_quality, update_history...).
+_ani_funcs="$(sed -n '/^# UI$/,/^# PLAYING$/p' "$ani_cli")"
+[ -n "$_ani_funcs" ] || die "Could not read functions from $ani_cli (layout changed?)"
+eval "$_ani_funcs"
+for _f in menu nth info dep_ch dep_ch_failover miruro_search miruro_episodes miruro_media select_quality; do
+    command -v "$_f" >/dev/null 2>&1 || die "ani-cli ($ani_cli) has no function $_f; this version is not supported"
+done
+
+miruro_base="$(sed -nE 's/^miruro_base="([^"]+)"$/\1/p' "$ani_cli")"
+agent="$(sed -nE 's/^agent="([^"]+)"$/\1/p' "$ani_cli")"
+[ -n "$miruro_base" ] || miruro_base="https://miruro.cx"
+[ -n "$agent" ] || agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+ani_cli_version="$(sed -nE 's/^version_number="([^"]+)"$/\1/p' "$ani_cli")"
+
+# --- settings ---------------------------------------------------------------
+
+curl_exe=$(dep_ch_failover "curl_firefox135,curl_chrome136,curl_chrome116,curl_ff117,curl") || die "Program curl not found"
+quality="${ANI_CLI_QUALITY:-best}"
+menu_program="${ANI_CLI_MENU:-fzf}"
+menu_extra_flags="${ANI_CLI_MENU_FLAGS:-""}"
+player_extra_flags="${ANI_CLI_PLAYER_FLAGS:-""}"
+no_detach=0
+use_subs=1
+use_history=1
+debug=0
+audio_delay=""
+server=""
+index=""
+ep_no=""
+query=""
+
+if [ ! -t 0 ]; then
+    command -v dmenu >/dev/null && menu_program=dmenu
+    command -v rofi >/dev/null && menu_program=rofi
+fi
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -e | --episode | -r | --range)
+            [ $# -lt 2 ] && die "missing argument!"
+            ep_no="$2" && shift
+            ;;
+        -S | --select-nth)
+            [ $# -lt 2 ] && die "missing argument!"
+            index="$2" && shift
+            ;;
+        -q | --quality)
+            [ $# -lt 2 ] && die "missing argument!"
+            quality="$2" && shift
+            ;;
+        -s | --server)
+            [ $# -lt 2 ] && die "missing argument!"
+            server="$2" && shift
+            ;;
+        -a | --audio-delay)
+            [ $# -lt 2 ] && die "missing argument!"
+            audio_delay="$2" && shift
+            ;;
+        --no-subs) use_subs=0 ;;
+        --no-detach) no_detach=1 ;;
+        --no-history) use_history=0 ;;
+        --rofi) menu_program=rofi ;;
+        --dmenu) menu_program=dmenu ;;
+        --debug) debug=1 ;;
+        -V | --version)
+            printf "%s (ani-cli %s)\n" "$version_number" "${ani_cli_version:-?}"
+            exit 0
+            ;;
+        -h | --help) help_info ;;
+        *) query="$(printf "%s" "$query $1" | sed 's|^ ||')" ;;
+    esac
+    shift
+done
+
+[ "$menu_program" = "fzf" ] && menu_multi_flag="-m"
+[ "$menu_program" = "rofi" ] && menu_multi_flag="-multi-select"
+
+dep_ch sed
+dep_ch grep
+dep_ch "$menu_program"
+[ "$debug" = 1 ] || dep_ch mpv
+
+hist_dir="${ANI_CLI_HIST_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/ani-cli}"
+histfile="$hist_dir/ani-hsts"
+if [ "$use_history" = 1 ]; then
+    [ -d "$hist_dir" ] || mkdir -p "$hist_dir"
+    [ -f "$histfile" ] || : >"$histfile"
+fi
+
+# mpv picks external audio by default, but an alang/aid in the user's config can
+# override that. This script selects the dub (external) audio track explicitly.
+cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/ani-subdub"
+lua_script="$cache_dir/select-dub-audio.lua"
+if [ "$debug" = 0 ]; then
+    [ -d "$cache_dir" ] || mkdir -p "$cache_dir"
+    cat >"$lua_script" <<'EOF'
+mp.register_event("file-loaded", function()
+    for _, t in ipairs(mp.get_property_native("track-list") or {}) do
+        if t.type == "audio" and t.external then
+            mp.set_property_number("aid", t.id)
+            return
+        end
+    end
+end)
+EOF
+fi
+
+trap 'tput sgr0 2>/dev/null; rm -f "${histfile}.new"; exit 1' INT HUP TERM
+
+# --- link selection ---------------------------------------------------------
+
+# link line format (from ani-cli miruro_media):
+#   <quality> <server> >video_url|referer|origin|hls|audio_url|sub_url
+
+# sets: sub_line (chosen sub link line), sub_links (all sub links)
+pick_sub() {
+    miruro_media "$ep_no" sub || die "No sub sources for episode $ep_no!"
+    sub_links="$links"
+    if [ -n "$server" ]; then
+        _cand="$(printf "%s\n" "$sub_links" | awk -v s="$server" 'tolower($2) == tolower(s)')"
+        [ -n "$_cand" ] && links="$_cand" || printf "\33[2K\r\033[1;33mServer %s not found, using any\033[0m\n" "$server" >&2
+    fi
+    select_quality "$quality"
+    sub_line="$(printf "%s\n" "$links" | grep -m 1 -F ">$video_link|")"
+    links="$sub_links"
+}
+
+# Chooses the dub stream that best fits the sub stream: same server name, then
+# same referer and origin (mpv sends one referer/origin for all files), then any.
+# Inside that set the lowest quality wins: only its audio is used.
+# sets: dub_audio (url), dub_line
+pick_dub() {
+    dub_audio="" dub_line=""
+    miruro_media "$ep_no" dub || return 1
+    # some servers return the very same stream for sub and dub (original audio):
+    # drop dub entries whose video or audio url also appears among the sub links
+    _sub_urls="$(printf "%s\n" "$sub_links" | sed 's/^[^>]*>//' | awk -F '|' '{ print $1; if ($5 != "") print $5 }')"
+    links="$(printf "%s\n" "$links" | while IFS= read -r _l; do
+        _v="$(printf "%s" "$_l" | sed 's/^[^>]*>//' | cut -d '|' -f 1)"
+        _a="$(printf "%s" "$_l" | cut -d '|' -f 5)"
+        printf "%s\n" "$_sub_urls" | grep -qxF -e "$_v" ${_a:+-e "$_a"} || printf "%s\n" "$_l"
+    done)"
+    [ -n "$links" ] || return 1
+    _srv="$(printf "%s" "$sub_line" | cut -d ' ' -f 2)"
+    _cand="$(printf "%s\n" "$links" | awk -v s="$_srv" '$2 == s')"
+    [ -z "$_cand" ] && _cand="$(printf "%s\n" "$links" | grep -F "|$refr|$origin|")"
+    if [ -z "$_cand" ]; then
+        _cand="$links"
+        printf "\33[2K\r\033[1;33m%s\033[0m\n" "No dub on the same host as the sub; the dub audio may refuse the headers" >&2
+    fi
+    dub_line="$(printf "%s\n" "$_cand" | tail -n 1)"
+    # a separate audio rendition (5th field) is lighter than a full video stream
+    dub_audio="$(printf "%s" "$dub_line" | cut -d '|' -f 5)"
+    [ -n "$dub_audio" ] || dub_audio="$(printf "%s" "$dub_line" | cut -d '|' -f 1 | cut -d '>' -f 2)"
+    [ -n "$dub_audio" ]
+}
+
+# total duration (seconds) of an HLS media playlist, empty on failure
+hls_duration() {
+    $curl_exe -sL -A "$agent" --max-time 8 -e "$refr" ${origin:+-H "Origin: $origin"} "$1" 2>/dev/null |
+        awk -F '[:,]' '/^#EXTINF:/ { s += $2; n++ } END { if (n) printf "%d", s }'
+}
+
+check_sync() {
+    _dv="$(hls_duration "$video_link")"
+    _da="$(hls_duration "$dub_audio")"
+    [ -n "$_dv" ] && [ -n "$_da" ] || return 0
+    _diff=$((_dv - _da))
+    [ "$_diff" -lt 0 ] && _diff=$((-_diff))
+    [ "$_diff" -gt 2 ] &&
+        printf "\33[2K\r\033[1;33mSub video %ss, dub audio %ss: they may drift. Adjust with -a or ctrl++ / ctrl+- in mpv.\033[0m\n" "$_dv" "$_da" >&2
+    return 0
+}
+
+# --- playback ---------------------------------------------------------------
+
+play_episode() {
+    info "Fetching sub links for episode $ep_no..."
+    [ -n "$sub_line" ] || pick_sub
+    info "Fetching dub links for episode $ep_no..."
+    if ! pick_dub; then
+        printf "\33[2K\r\033[1;33mNo dub for episode %s, playing the sub version only\033[0m\n" "$ep_no" >&2
+    fi
+    [ "$use_subs" = 1 ] || sub_link=""
+    [ -n "$dub_audio" ] && check_sync
+
+    if [ "$debug" = 1 ]; then
+        printf "Sub stream:   %s\nVideo:        %s\nSubtitles:    %s\nDub stream:   %s\nDub audio:    %s\nReferer:      %s\nOrigin:       %s\n" \
+            "${sub_line%% >*}" "$video_link" "$sub_link" "${dub_line%% >*}" "$dub_audio" "$refr" "$origin"
+        sub_line=""
+        return 0
+    fi
+
+    _hdr=""
+    [ -n "$origin" ] && _hdr="--http-header-fields=Origin: $origin"
+    # forcing the hls demuxer would break a .vtt subtitle file, as ani-cli notes
+    _hls_flag=""
+    [ "$hls" = 1 ] && [ -z "$sub_link" ] && _hls_flag="--demuxer-lavf-format=hls"
+    # without a dub, fall back to the sub stream's own (separate) audio, if any
+    _audio="${dub_audio:-$audio_link}"
+
+    wait
+    # shellcheck disable=SC2086
+    set -- --referrer="$refr" ${_hdr:+"$_hdr"} ${_hls_flag:+"$_hls_flag"} \
+        ${_audio:+--audio-file="$_audio"} ${sub_link:+--sub-file="$sub_link"} \
+        ${audio_delay:+--audio-delay="$audio_delay"} --script="$lua_script" \
+        $player_extra_flags --force-media-title="${anime_title} Episode ${ep_no} [sub video + dub audio]" "$video_link"
+    if [ "$no_detach" = 1 ] || [ -n "$_range" ]; then
+        mpv "$@"
+    else
+        nohup mpv "$@" >/dev/null 2>&1 &
+    fi
+    [ "$use_history" = 1 ] && update_history
+    sub_line=""
+}
+
+play() {
+    _range=""
+    [ "$ep_no" = "-1" ] && ep_no="$(printf "%s\n" "$ep_list" | tail -n 1)"
+    case "$ep_no" in
+        *[0-9]-[0-9]* | *[0-9]-"-1")
+            _start="${ep_no%%-*}" _end="${ep_no#*-}"
+            [ "$_end" = "-1" ] && _end="$(printf "%s\n" "$ep_list" | tail -n 1)"
+            _range="$(printf "%s\n" "$ep_list" | sed -nE "/^${_start}\$/,/^${_end}\$/p")"
+            ;;
+        *" "* | *"
+"*) _range="$(printf "%s\n" "$ep_no" | tr ' ' '\n' | sed '/^$/d')" ;;
+    esac
+    if [ -n "$_range" ]; then
+        for _ep in $_range; do
+            printf "%s\n" "$ep_list" | grep -qx "$_ep" || die "Invalid episode $_ep!"
+        done
+        for _ep in $_range; do
+            ep_no="$_ep"
+            info "Playing episode $ep_no..."
+            play_episode
+        done
+        _range=""
+    else
+        printf "%s\n" "$ep_list" | grep -qx "$ep_no" || die "Invalid episode!"
+        play_episode
+    fi
+}
+
+# --- main -------------------------------------------------------------------
+
+if [ "$menu_program" = "fzf" ]; then
+    while [ -z "$query" ]; do
+        printf "\33[2K\r\033[1;36mSearch anime: \033[0m" && read -r query || [ -n "$query" ] || exit 1
+    done
+else
+    [ -z "$query" ] && query=$(: | menu "Search anime: " "" "$menu_extra_flags")
+    [ -z "$query" ] && exit 1
+fi
+
+anime_list="$(miruro_search "$query")" || exit 1
+[ -z "$anime_list" ] && die "No results found!"
+if [ -n "$index" ]; then
+    result="$(printf "%s\n" "$anime_list" | sed -n "${index}p")"
+else
+    result="$(printf "%s\n" "$anime_list" | nl -w 2 | sed 's/^[[:space:]]//' | nth "Select anime: ")"
+fi
+[ -z "$result" ] && die "Invalid anime selection"
+anime_id="$(printf "%s" "$result" | cut -f 1)"
+anime_title="$(printf "%s" "$result" | cut -f 2)"
+
+ep_list="$(miruro_episodes "$anime_id")" || exit 1
+[ -z "$ep_list" ] && die "No episodes found!"
+[ -z "$ep_no" ] && ep_no="$(printf "%s\n" "$ep_list" | nth "Select episode: " "$menu_multi_flag")"
+[ -z "$ep_no" ] && die "Invalid episode selection"
+
+play
+[ "$debug" = 1 ] && exit 0
+
+while cmd=$(printf "next\nreplay\nprevious\nselect\nchange_server\nquit" | nth "Playing episode $ep_no of $anime_title... "); do
+    case "$cmd" in
+        next) ep_no=$(printf "%s\n" "$ep_list" | sed -n "/^${ep_no}$/{n;p;}") ;;
+        replay) ;;
+        previous) ep_no=$(printf "%s\n" "$ep_list" | sed -n "/^${ep_no}$/{g;1!p;};h") ;;
+        select) ep_no=$(printf "%s\n" "$ep_list" | nth "Select episode: " "$menu_multi_flag") ;;
+        change_server)
+            [ -n "$sub_links" ] || pick_sub
+            _choice="$(printf "%s\n" "$sub_links" | sed 's| >.*||' | nl -w 2 | sed 's/^[[:space:]]//' |
+                menu "Select sub stream: " "" "$menu_extra_flags" | cut -d ' ' -f 1)"
+            [ -z "$_choice" ] && continue
+            sub_line="$(printf "%s\n" "$sub_links" | sed -n "${_choice}p")"
+            links="$sub_line"
+            select_quality best
+            links="$sub_links"
+            ;;
+        *) exit 0 ;;
+    esac
+    [ -z "$ep_no" ] && die "Out of range"
+    play
+done
