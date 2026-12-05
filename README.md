@@ -97,12 +97,12 @@ This removes `ani-subdub` and the `anime` shortcut. ani-cli is left untouched.
 `anime` and `ani-subdub` are the same command.
 
 ```sh
-anime frieren                              # search, pick a show and an episode
-anime frieren -e 1                    # straight to episode 1
-anime -S 1 -e 2-3 frieren             # first search result, episodes 2 to 3
-anime -s HD-1 -q 720p blue lock -e 5  # preferred server and quality
-anime -a 0.4 frieren -e 1             # shift the dub audio by 0.4 s
-anime --debug -S 1 frieren -e 1       # print the chosen links, play nothing
+anime frieren                             # search, pick a show and an episode
+anime frieren -e 1                        # straight to episode 1
+anime -S 1 -e 2-3 frieren                 # first search result, episodes 2 to 3
+anime -s HD-1 -q 720p blue lock -e 5      # preferred server and quality
+anime -a 0.4 frieren -e 1                 # shift the dub audio by 0.4 s
+anime --debug -S 1 frieren -e 1           # print the chosen links, play nothing
 ```
 
 | Option | Description |
