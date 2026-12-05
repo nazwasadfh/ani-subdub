@@ -20,11 +20,17 @@
 #
 # Parts adapted from ani-cli (https://github.com/pystardust/ani-cli), GPL-3.0.
 
-version_number="0.1.0"
+version_number="0.2.0"
+repo="nazwasadfh/ani-subdub"
+repo_raw="${ANI_SUBDUB_RAW:-https://raw.githubusercontent.com/$repo/main}"
 
 die() {
     printf "\33[2K\r\033[1;31m%s\033[0m\n" "$*" >&2
     exit 1
+}
+
+warn() {
+    printf "\33[2K\r\033[1;33m%s\033[0m\n" "$*" >&2
 }
 
 help_info() {
@@ -56,6 +62,10 @@ help_info() {
         Menu program instead of fzf
       --debug
         Print the chosen links instead of playing
+      --check
+        Check that the installed ani-cli is compatible, then exit
+      -U, --update
+        Update ani-cli (ani-cli -U) and ani-subdub
       -V, --version | -h, --help
 
     Environment:
@@ -72,29 +82,49 @@ help_info() {
     exit 0
 }
 
-# --- load ani-cli -----------------------------------------------------------
+# runs a command, with sudo when the target directory is not writable
+as_owner() {
+    _dir="$1" && shift
+    if [ -w "$_dir" ]; then "$@"; else sudo "$@"; fi
+}
 
-ani_cli="${ANI_CLI_PATH:-$(command -v ani-cli)}"
-[ -r "$ani_cli" ] || die "ani-cli not found. Install it or set ANI_CLI_PATH."
+# -U: update ani-cli, then replace this script with the latest one from GitHub
+update_all() {
+    _ani="${ANI_CLI_PATH:-$(command -v ani-cli)}"
+    if [ -n "$_ani" ]; then
+        printf "\033[1;34mUpdating ani-cli...\033[0m\n"
+        as_owner "$(dirname "$_ani")" "$_ani" -U || warn "ani-cli update failed, continuing"
+    else
+        warn "ani-cli not found, skipping its update"
+    fi
 
-# Everything from "# UI" up to "# PLAYING" is function definitions only
-# (menu, nth, info, dep_ch_failover, miruro_*, select_quality, update_history...).
-_ani_funcs="$(sed -n '/^# UI$/,/^# PLAYING$/p' "$ani_cli")"
-[ -n "$_ani_funcs" ] || die "Could not read functions from $ani_cli (layout changed?)"
-eval "$_ani_funcs"
-for _f in menu nth info dep_ch dep_ch_failover miruro_search miruro_episodes miruro_media select_quality; do
-    command -v "$_f" >/dev/null 2>&1 || die "ani-cli ($ani_cli) has no function $_f; this version is not supported"
-done
+    _self="$(readlink -f "$0")"
+    _tmp="$(mktemp)" || die "mktemp failed"
+    printf "\033[1;34mChecking for ani-subdub update...\033[0m\n"
+    curl -fsSL "$repo_raw/ani-subdub" -o "$_tmp" || {
+        rm -f "$_tmp"
+        die "Could not download $repo_raw/ani-subdub"
+    }
+    _new="$(sed -nE 's/^version_number="([^"]+)"$/\1/p' "$_tmp")"
+    head -n 1 "$_tmp" | grep -q '^#!/bin/sh' && [ -n "$_new" ] || {
+        rm -f "$_tmp"
+        die "Downloaded file is not ani-subdub, nothing changed"
+    }
+    if cmp -s "$_tmp" "$_self"; then
+        printf "\033[1;34mani-subdub is up to date (%s)\033[0m\n" "$version_number"
+    else
+        as_owner "$(dirname "$_self")" install -m 755 "$_tmp" "$_self" || {
+            rm -f "$_tmp"
+            die "Could not write $_self"
+        }
+        printf "\033[1;34mani-subdub updated: %s -> %s\033[0m\n" "$version_number" "$_new"
+    fi
+    rm -f "$_tmp"
+    exec "$_self" --check
+}
 
-miruro_base="$(sed -nE 's/^miruro_base="([^"]+)"$/\1/p' "$ani_cli")"
-agent="$(sed -nE 's/^agent="([^"]+)"$/\1/p' "$ani_cli")"
-[ -n "$miruro_base" ] || miruro_base="https://miruro.cx"
-[ -n "$agent" ] || agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-ani_cli_version="$(sed -nE 's/^version_number="([^"]+)"$/\1/p' "$ani_cli")"
+# --- options ----------------------------------------------------------------
 
-# --- settings ---------------------------------------------------------------
-
-curl_exe=$(dep_ch_failover "curl_firefox135,curl_chrome136,curl_chrome116,curl_ff117,curl") || die "Program curl not found"
 quality="${ANI_CLI_QUALITY:-best}"
 menu_program="${ANI_CLI_MENU:-fzf}"
 menu_extra_flags="${ANI_CLI_MENU_FLAGS:-""}"
@@ -103,6 +133,8 @@ no_detach=0
 use_subs=1
 use_history=1
 debug=0
+check_only=0
+show_version=0
 audio_delay=""
 server=""
 index=""
@@ -142,15 +174,97 @@ while [ $# -gt 0 ]; do
         --rofi) menu_program=rofi ;;
         --dmenu) menu_program=dmenu ;;
         --debug) debug=1 ;;
-        -V | --version)
-            printf "%s (ani-cli %s)\n" "$version_number" "${ani_cli_version:-?}"
-            exit 0
-            ;;
+        --check) check_only=1 ;;
+        -U | --update) update_all ;;
+        -V | --version) show_version=1 ;;
         -h | --help) help_info ;;
         *) query="$(printf "%s" "$query $1" | sed 's|^ ||')" ;;
     esac
     shift
 done
+
+# --- load ani-cli and check compatibility ------------------------------------
+
+ani_cli="${ANI_CLI_PATH:-$(command -v ani-cli)}"
+[ -r "$ani_cli" ] || die "ani-cli not found. Install it (https://github.com/pystardust/ani-cli) or set ANI_CLI_PATH."
+ani_cli_version="$(sed -nE 's/^version_number="([^"]+)"$/\1/p' "$ani_cli")"
+
+if [ "$show_version" = 1 ]; then
+    printf "ani-subdub %s (ani-cli %s)\n" "$version_number" "${ani_cli_version:-?}"
+    exit 0
+fi
+
+# ani-subdub relies on ani-cli internals, which are not a stable interface.
+# Each entry is "<kind>@@<what it is>@@<exact text expected in ani-cli>".
+# A mismatch means ani-cli changed in a way this version does not know about.
+compat_signatures='
+marker@@section start "# UI"@@# UI
+marker@@section end "# PLAYING"@@# PLAYING
+func@@menu()@@menu() {
+func@@nth()@@nth() {
+func@@info()@@info() {
+func@@dep_ch()@@dep_ch() {
+func@@dep_ch_failover()@@dep_ch_failover() {
+func@@miruro_search()@@miruro_search() {
+func@@miruro_episodes()@@miruro_episodes() {
+func@@miruro_media()@@miruro_media() {
+func@@select_quality()@@select_quality() {
+func@@update_history()@@update_history() {
+format@@search result line: <id> TAB <title>@@s/^(.*)\n.*anilist:\["([^"]+)"\].*\n(.*)$/\2:\1\t\3/p
+format@@miruro_media <ep> dub selects the dub track@@[ "$2" = "dub" ] && _me_wanted="dub"
+format@@link line: <quality> <server> >video|referer|origin|hls|audio|subs (1/2)@@printf '"'"'%s %s %s|%s|%s|%s|%s|%s\n'"'"' "${_me_line%% *}" "$_me_name" \
+format@@link line: <quality> <server> >video|referer|origin|hls|audio|subs (2/2)@@"${_me_line#* }" "$_me_refr" "$_me_origin" "$_me_hls" "$_m3u8_audio" "$_me_sub"
+format@@select_quality fields: refr origin hls audio_link sub_link@@IFS='"'"'|'"'"' read -r _result refr origin hls audio_link sub_link <<EOF
+format@@select_quality sets video_link@@video_link=$(printf "%s" "$_result" | cut -d ">" -f 2)
+var@@miruro_base=@@miruro_base="
+var@@agent=@@agent="
+'
+
+check_compat() {
+    _problems=""
+    _ifs="$IFS"
+    IFS='
+'
+    set -f
+    for _sig in $compat_signatures; do
+        _kind="${_sig%%@@*}"
+        _rest="${_sig#*@@}"
+        _what="${_rest%%@@*}"
+        _text="${_rest#*@@}"
+        # strip leading indentation in ani-cli before comparing
+        if [ "$_kind" = marker ]; then
+            grep -qxF "$_text" "$ani_cli"
+        else
+            sed 's/^[[:space:]]*//' "$ani_cli" | grep -qF "$_text"
+        fi || _problems="${_problems}  - [$_kind] $_what
+"
+    done
+    set +f
+    IFS="$_ifs"
+    [ -z "$_problems" ] && return 0
+    printf "\033[1;31mThe installed ani-cli (%s, %s) is not compatible with ani-subdub %s.\033[0m\n" \
+        "${ani_cli_version:-unknown version}" "$ani_cli" "$version_number" >&2
+    printf "ani-cli changed its internals. What no longer matches:\n%s" "$_problems" >&2
+    printf "\nWait for an ani-subdub update that supports this ani-cli version, then run:\n  %s -U\nIssues: https://github.com/%s/issues\n" \
+        "${0##*/}" "$repo" >&2
+    exit 2
+}
+check_compat
+
+# Everything from "# UI" up to "# PLAYING" is function definitions only.
+eval "$(sed -n '/^# UI$/,/^# PLAYING$/p' "$ani_cli")"
+miruro_base="$(sed -nE 's/^miruro_base="([^"]+)"$/\1/p' "$ani_cli")"
+agent="$(sed -nE 's/^agent="([^"]+)"$/\1/p' "$ani_cli")"
+
+if [ "$check_only" = 1 ]; then
+    printf "\033[1;32mOK: ani-subdub %s is compatible with ani-cli %s (%s)\033[0m\n" \
+        "$version_number" "${ani_cli_version:-?}" "$ani_cli"
+    exit 0
+fi
+
+# --- settings ---------------------------------------------------------------
+
+curl_exe=$(dep_ch_failover "curl_firefox135,curl_chrome136,curl_chrome116,curl_ff117,curl") || die "Program curl not found"
 
 [ "$menu_program" = "fzf" ] && menu_multi_flag="-m"
 [ "$menu_program" = "rofi" ] && menu_multi_flag="-multi-select"

@@ -1,0 +1,99 @@
+#!/bin/sh
+# ani-subdub installer
+#
+#   curl -fsSL https://raw.githubusercontent.com/nazwasadfh/ani-subdub/main/install.sh | sh
+#
+# 1. requires ani-cli to be installed
+# 2. updates ani-cli (ani-cli -U, with sudo when its file is not writable)
+# 3. installs ani-subdub to $BIN_DIR (default /usr/local/bin)
+# 4. creates the `anime` shortcut next to it
+#
+# Uninstall: curl -fsSL .../install.sh | sh -s -- --uninstall
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+set -u
+
+repo="nazwasadfh/ani-subdub"
+raw="${ANI_SUBDUB_RAW:-https://raw.githubusercontent.com/$repo/main}"
+bin_dir="${BIN_DIR:-/usr/local/bin}"
+link_name="anime"
+
+die() {
+    printf "\033[1;31mError: %s\033[0m\n" "$*" >&2
+    exit 1
+}
+info() { printf "\033[1;34m==> %s\033[0m\n" "$*"; }
+warn() { printf "\033[1;33mWarning: %s\033[0m\n" "$*" >&2; }
+
+# run with sudo only when the target directory is not writable
+as_owner() {
+    _dir="$1" && shift
+    if [ -w "$_dir" ]; then
+        "$@"
+    else
+        command -v sudo >/dev/null || die "$_dir is not writable and sudo is missing"
+        sudo "$@"
+    fi
+}
+
+uninstall() {
+    info "Removing ani-subdub from $bin_dir"
+    [ -L "$bin_dir/$link_name" ] && [ "$(readlink "$bin_dir/$link_name")" = "ani-subdub" ] &&
+        as_owner "$bin_dir" rm -f "$bin_dir/$link_name"
+    as_owner "$bin_dir" rm -f "$bin_dir/ani-subdub"
+    info "Done. ani-cli was left untouched."
+    exit 0
+}
+
+[ "${1:-}" = "--uninstall" ] && uninstall
+
+# 1. ani-cli must be there
+ani_cli="${ANI_CLI_PATH:-$(command -v ani-cli || true)}"
+[ -n "$ani_cli" ] && [ -f "$ani_cli" ] ||
+    die "ani-cli is not installed. Install it first: https://github.com/pystardust/ani-cli#install"
+
+command -v curl >/dev/null || die "curl is required"
+for _dep in mpv fzf; do
+    command -v "$_dep" >/dev/null || warn "$_dep not found; ani-subdub needs it to play (fzf can be replaced by rofi/dmenu)"
+done
+
+# 2. update ani-cli
+info "Updating ani-cli ($ani_cli)"
+command -v patch >/dev/null || warn "'patch' is missing, ani-cli -U will fail"
+as_owner "$(dirname "$ani_cli")" "$ani_cli" -U || warn "ani-cli update failed; continuing with the installed version"
+
+# 3. install ani-subdub
+tmp="$(mktemp)" || die "mktemp failed"
+trap 'rm -f "$tmp"' EXIT INT HUP TERM
+info "Downloading ani-subdub"
+curl -fsSL "$raw/ani-subdub" -o "$tmp" || die "could not download $raw/ani-subdub"
+head -n 1 "$tmp" | grep -q '^#!/bin/sh' && grep -q '^version_number=' "$tmp" ||
+    die "the downloaded file is not ani-subdub"
+
+[ -d "$bin_dir" ] || as_owner "$(dirname "$bin_dir")" mkdir -p "$bin_dir"
+info "Installing to $bin_dir/ani-subdub"
+as_owner "$bin_dir" install -m 755 "$tmp" "$bin_dir/ani-subdub" || die "could not write $bin_dir/ani-subdub"
+
+# 4. `anime` shortcut, without overwriting someone else's program
+if [ -e "$bin_dir/$link_name" ] && ! { [ -L "$bin_dir/$link_name" ] && [ "$(readlink "$bin_dir/$link_name")" = "ani-subdub" ]; }; then
+    warn "$bin_dir/$link_name already exists and is not ani-subdub; shortcut not created"
+else
+    as_owner "$bin_dir" ln -sf ani-subdub "$bin_dir/$link_name"
+    _other="$(command -v "$link_name" 2>/dev/null || true)"
+    [ -n "$_other" ] && [ "$_other" != "$bin_dir/$link_name" ] &&
+        warn "'$link_name' resolves to $_other first in your PATH; use ani-subdub or fix PATH"
+    info "Shortcut: $link_name -> ani-subdub"
+fi
+
+case ":$PATH:" in
+    *":$bin_dir:"*) ;;
+    *) warn "$bin_dir is not in your PATH" ;;
+esac
+
+# final compatibility check
+ANI_CLI_PATH="$ani_cli" "$bin_dir/ani-subdub" --check || {
+    warn "ani-subdub is installed, but it does not support this ani-cli version yet. Run 'ani-subdub -U' later."
+    exit 0
+}
+info "Ready. Try: $link_name frieren"

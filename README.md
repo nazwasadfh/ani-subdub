@@ -48,21 +48,61 @@ in the track menu, so you can switch back to Japanese at any time (`#` in mpv).
 
 ## Installation
 
+Install [ani-cli](https://github.com/pystardust/ani-cli#install) first, then:
+
 ```sh
-git clone https://github.com/<you>/ani-subdub.git
-cd ani-subdub
-ln -s "$PWD/ani-subdub" ~/.local/bin/ani-subdub
+curl -fsSL https://raw.githubusercontent.com/nazwasadfh/ani-subdub/main/install.sh | sh
 ```
+
+No clone is needed. The installer:
+
+1. stops with an error if ani-cli is not installed,
+2. updates ani-cli (`ani-cli -U`, with `sudo` when its file is not writable),
+3. downloads `ani-subdub` into `/usr/local/bin`,
+4. creates the **`anime`** shortcut, so you can just type `anime frieren`,
+5. checks that your ani-cli version is compatible.
+
+`sudo` is used only for directories you can't write to. To install somewhere
+else, e.g. without root:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/nazwasadfh/ani-subdub/main/install.sh | BIN_DIR="$HOME/.local/bin" sh
+```
+
+The installer never overwrites an existing `anime` command that isn't ani-subdub.
+
+### Updating
+
+```sh
+anime -U
+```
+
+This updates ani-cli and ani-subdub, then runs the compatibility check.
+
+### Uninstalling
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/nazwasadfh/ani-subdub/main/install.sh | sh -s -- --uninstall
+```
+
+This removes `ani-subdub` and the `anime` shortcut. ani-cli is left untouched.
+
+> **Arch / AUR / distro packages:** if ani-cli comes from your package manager,
+> `ani-cli -U` patches the packaged file in place. Your next system upgrade replaces
+> it with the packaged version again. This is harmless, but `pacman -Qkk` will list
+> the file as modified until then.
 
 ## Usage
 
+`anime` and `ani-subdub` are the same command.
+
 ```sh
-ani-subdub frieren                         # search, pick a show and an episode
-ani-subdub frieren -e 1                    # straight to episode 1
-ani-subdub -S 1 -e 2-3 frieren             # first search result, episodes 2 to 3
-ani-subdub -s HD-1 -q 720p blue lock -e 5  # preferred server and quality
-ani-subdub -a 0.4 frieren -e 1             # shift the dub audio by 0.4 s
-ani-subdub --debug -S 1 frieren -e 1       # print the chosen links, play nothing
+anime frieren                              # search, pick a show and an episode
+anime frieren -e 1                    # straight to episode 1
+anime -S 1 -e 2-3 frieren             # first search result, episodes 2 to 3
+anime -s HD-1 -q 720p blue lock -e 5  # preferred server and quality
+anime -a 0.4 frieren -e 1             # shift the dub audio by 0.4 s
+anime --debug -S 1 frieren -e 1       # print the chosen links, play nothing
 ```
 
 | Option | Description |
@@ -77,6 +117,9 @@ ani-subdub --debug -S 1 frieren -e 1       # print the chosen links, play nothin
 | `--no-history` | Don't write to ani-cli's history |
 | `--rofi`, `--dmenu` | Use another menu instead of fzf |
 | `--debug` | Show the chosen links instead of playing |
+| `--check` | Check compatibility with the installed ani-cli and exit |
+| `-U`, `--update` | Update ani-cli and ani-subdub |
+| `-V`, `--version` | Show the ani-subdub and ani-cli versions |
 
 Environment variables: `ANI_CLI_PATH` (where ani-cli lives), plus ani-cli's own
 `ANI_CLI_PLAYER_FLAGS`, `ANI_CLI_QUALITY`, `ANI_CLI_MENU`, `ANI_CLI_MENU_FLAGS`
@@ -97,14 +140,36 @@ miruro_media <ep> dub  ──►  audio only ────────┘
 mpv sends one referer and origin for every file it opens. That is why the dub
 stream is taken from the same host as the sub stream whenever possible.
 
+### Compatibility check
+
+ani-cli's internals are not a stable API. Before it loads anything from ani-cli,
+`ani-subdub` checks every part it relies on: the section markers, the function names,
+the fields of the link lines (`quality server >video|referer|origin|hls|audio|subs`),
+the variables `select_quality` sets, and a few more. If any of them changed after an
+ani-cli update, it stops and tells you exactly what:
+
+```
+The installed ani-cli (5.3.0, /usr/bin/ani-cli) is not compatible with ani-subdub 0.2.0.
+ani-cli changed its internals. What no longer matches:
+  - [func] miruro_episodes()
+  - [format] link line: <quality> <server> >video|referer|origin|hls|audio|subs (2/2)
+
+Wait for an ani-subdub update that supports this ani-cli version, then run:
+  ani-subdub -U
+```
+
+This prevents silent misbehaviour, such as wrong headers or missing subtitles.
+Run `anime --check` at any time to verify your setup. `anime -U` works even when
+the check fails.
+
 ## Limitations
 
 - If the dub is only available as a full video stream, mpv also downloads its video
   segments (it uses only the audio). The lowest dub quality is used to keep this small.
 - If the sub and dub streams sit on hosts that need different referers, the dub audio
   may fail to load. `ani-subdub` warns you, and `-s <server>` lets you choose another server.
-- It depends on ani-cli's internal layout. If a future version changes it, you get
-  a clear error message instead of a silent failure.
+- It depends on ani-cli's internal layout. If a future version changes it, the
+  compatibility check stops it with a clear message until ani-subdub is updated.
 
 ## Credits
 
