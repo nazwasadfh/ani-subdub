@@ -20,7 +20,7 @@
 #
 # Parts adapted from ani-cli (https://github.com/pystardust/ani-cli), GPL-3.0.
 
-version_number="0.2.0"
+version_number="0.3.0"
 repo="nazwasadfh/ani-subdub"
 repo_raw="${ANI_SUBDUB_RAW:-https://raw.githubusercontent.com/$repo/main}"
 
@@ -218,14 +218,11 @@ func@@dep_ch_failover()@@dep_ch_failover() {
 func@@miruro_search()@@miruro_search() {
 func@@miruro_episodes()@@miruro_episodes() {
 func@@miruro_media()@@miruro_media() {
-func@@select_quality()@@select_quality() {
 func@@update_history()@@update_history() {
 format@@search result line: <id> TAB <title>@@s/^(.*)\n.*anilist:\["([^"]+)"\].*\n(.*)$/\2:\1\t\3/p
 format@@miruro_media <ep> dub selects the dub track@@[ "$2" = "dub" ] && _me_wanted="dub"
 format@@link line: <quality> <server> >video|referer|origin|hls|audio|subs (1/2)@@printf '"'"'%s %s %s|%s|%s|%s|%s|%s\n'"'"' "${_me_line%% *}" "$_me_name" \
 format@@link line: <quality> <server> >video|referer|origin|hls|audio|subs (2/2)@@"${_me_line#* }" "$_me_refr" "$_me_origin" "$_me_hls" "$_m3u8_audio" "$_me_sub"
-format@@select_quality fields: refr origin hls audio_link sub_link@@IFS='"'"'|'"'"' read -r _result refr origin hls audio_link sub_link <<EOF
-format@@select_quality sets video_link@@video_link=$(printf "%s" "$_result" | cut -d ">" -f 2)
 var@@miruro_base=@@miruro_base="
 var@@agent=@@agent="
 '
@@ -315,48 +312,146 @@ trap 'tput sgr0 2>/dev/null; rm -f "${histfile}.new"; exit 1' INT HUP TERM
 
 # link line format (from ani-cli miruro_media):
 #   <quality> <server> >video_url|referer|origin|hls|audio_url|sub_url
+#
+# mpv sends ONE referer/origin for every file it opens, and the hosts check it
+# on the playlist and on every segment. So the sub video and the dub audio must
+# come from hosts that accept the same headers, or the dub plays silently.
 
-# sets: sub_line (chosen sub link line), sub_links (all sub links)
-pick_sub() {
-    miruro_media "$ep_no" sub || die "No sub sources for episode $ep_no!"
-    sub_links="$links"
-    if [ -n "$server" ]; then
-        _cand="$(printf "%s\n" "$sub_links" | awk -v s="$server" 'tolower($2) == tolower(s)')"
-        [ -n "$_cand" ] && links="$_cand" || printf "\33[2K\r\033[1;33mServer %s not found, using any\033[0m\n" "$server" >&2
-    fi
-    select_quality "$quality"
-    sub_line="$(printf "%s\n" "$links" | grep -m 1 -F ">$video_link|")"
-    links="$sub_links"
+# fields of a link line
+line_video() { printf "%s" "$1" | cut -d '|' -f 1 | sed 's/^[^>]*>//'; }
+line_hdrs() { printf "%s" "$1" | cut -d '|' -f 2,3; }
+line_audio() {
+    # a separate audio rendition is lighter than the full video stream
+    _la="$(printf "%s" "$1" | cut -d '|' -f 5)"
+    [ -n "$_la" ] && printf "%s" "$_la" || line_video "$1"
 }
 
-# Chooses the dub stream that best fits the sub stream: same server name, then
-# same referer and origin (mpv sends one referer/origin for all files), then any.
-# Inside that set the lowest quality wins: only its audio is used.
-# sets: dub_audio (url), dub_line
-pick_dub() {
-    dub_audio="" dub_line=""
+# sets video_link refr origin hls audio_link sub_link from a sub line
+use_sub_line() {
+    sub_line="$1"
+    IFS='|' read -r video_link refr origin hls audio_link sub_link <<EOF
+$1
+EOF
+    video_link="${video_link#*>}"
+}
+
+# sub links in order of preference: --server, then --quality, then with
+# subtitles. Nothing is excluded: a stream that has a usable dub beats a
+# preferred one that has none.
+sub_order() {
+    _so="$sub_links"
+    [ -n "$server" ] && ! printf "%s\n" "$_so" | awk -v s="$server" 'tolower($2) == tolower(s) { f = 1 } END { exit !f }' &&
+        warn "Server $server not found for episode $ep_no"
+    [ "$quality" = worst ] && _so="$(printf "%s\n" "$_so" | sed '1!G;h;$!d')"
+    printf "%s\n" "$_so" | awk -F '|' -v q="$quality" -v subs="$use_subs" -v srv="$server" '
+        NF {
+            r = 0
+            split($1, w, " ")
+            if (srv != "" && tolower(w[2]) != tolower(srv)) r += 4
+            if (q != "best" && q != "worst" && index($1, q) == 0) r += 2
+            if (subs == 1 && $6 == "") r += 1
+            printf "%d\t%s\n", r, $0
+        }' | sort -s -n -k 1,1 | cut -f 2-
+}
+
+# miruro_media dub, minus entries that are really the sub stream (some servers
+# return the original-audio stream as "dub"). sets: dub_links
+fetch_dubs() {
+    dub_links=""
     miruro_media "$ep_no" dub || return 1
-    # some servers return the very same stream for sub and dub (original audio):
-    # drop dub entries whose video or audio url also appears among the sub links
     _sub_urls="$(printf "%s\n" "$sub_links" | sed 's/^[^>]*>//' | awk -F '|' '{ print $1; if ($5 != "") print $5 }')"
-    links="$(printf "%s\n" "$links" | while IFS= read -r _l; do
-        _v="$(printf "%s" "$_l" | sed 's/^[^>]*>//' | cut -d '|' -f 1)"
+    dub_links="$(printf "%s\n" "$links" | while IFS= read -r _l; do
+        [ -n "$_l" ] || continue
+        _v="$(line_video "$_l")"
         _a="$(printf "%s" "$_l" | cut -d '|' -f 5)"
         printf "%s\n" "$_sub_urls" | grep -qxF -e "$_v" ${_a:+-e "$_a"} || printf "%s\n" "$_l"
     done)"
-    [ -n "$links" ] || return 1
-    _srv="$(printf "%s" "$sub_line" | cut -d ' ' -f 2)"
-    _cand="$(printf "%s\n" "$links" | awk -v s="$_srv" '$2 == s')"
-    [ -z "$_cand" ] && _cand="$(printf "%s\n" "$links" | grep -F "|$refr|$origin|")"
-    if [ -z "$_cand" ]; then
-        _cand="$links"
-        printf "\33[2K\r\033[1;33m%s\033[0m\n" "No dub on the same host as the sub; the dub audio may refuse the headers" >&2
+    [ -n "$dub_links" ]
+}
+
+# dub line that shares headers with a sub line: same server name first, then
+# same referer+origin; the lowest quality of the set (only its audio is used)
+dub_for() {
+    _df_srv="$(printf "%s" "$1" | cut -d ' ' -f 2)"
+    _df="$(printf "%s\n" "$dub_links" | awk -v s="$_df_srv" '$2 == s')"
+    [ -z "$_df" ] && _df="$(printf "%s\n" "$dub_links" | grep -F "|$(line_hdrs "$1")|")"
+    [ -n "$_df" ] && printf "%s\n" "$_df" | tail -n 1
+}
+
+# can this url be streamed with these headers? $1 url, $2 referer, $3 origin
+# for an HLS playlist the first entry (segment or sub-playlist) is tried too
+probe() {
+    _pb="$($curl_exe -sL -A "$agent" --max-time 8 ${2:+-e "$2"} ${3:+-H "Origin: $3"} -r 0-65535 \
+        -w '\n%{http_code}' "$1" 2>/dev/null)" || return 1
+    case "$(printf "%s" "$_pb" | tail -n 1)" in 2??) ;; *) return 1 ;; esac
+    printf "%s" "$_pb" | head -n 1 | grep -q '#EXTM3U' || return 0
+    _pn="$(printf "%s\n" "$_pb" | sed '$d' | tr -d '\r' | grep -v '^#' | grep -m 1 .)"
+    [ -n "$_pn" ] || return 0
+    case "$_pn" in
+        http*) ;;
+        //*) _pn="https:$_pn" ;;
+        /*) _pn="$(printf "%s" "$1" | cut -d / -f 1-3)$_pn" ;;
+        *) _pn="${1%%\?*}" && _pn="${_pn%/*}/$_pn" ;;
+    esac
+    case "$($curl_exe -s -A "$agent" --max-time 8 ${2:+-e "$2"} ${3:+-H "Origin: $3"} -r 0-1023 \
+        -o /dev/null -w '%{http_code}' "$_pn" 2>/dev/null)" in
+        2??) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Picks the sub stream and the dub stream together.
+# sets: sub_line (+ use_sub_line fields), dub_line, dub_audio
+pick_streams() {
+    sub_line="" dub_line="" dub_audio=""
+    miruro_media "$ep_no" sub || die "No sub sources for episode $ep_no!"
+    sub_links="$links"
+    _order="$(sub_order)"
+    if ! fetch_dubs; then
+        warn "No dub for episode $ep_no, playing the sub version with original audio"
+        use_sub_line "$(printf "%s\n" "$_order" | head -n 1)"
+        return 0
     fi
-    dub_line="$(printf "%s\n" "$_cand" | tail -n 1)"
-    # a separate audio rendition (5th field) is lighter than a full video stream
-    dub_audio="$(printf "%s" "$dub_line" | cut -d '|' -f 5)"
-    [ -n "$dub_audio" ] || dub_audio="$(printf "%s" "$dub_line" | cut -d '|' -f 1 | cut -d '>' -f 2)"
-    [ -n "$dub_audio" ]
+
+    # 1. a sub stream that has a dub on the same host (no network checks needed)
+    for _s in $(printf "%s\n" "$_order" | awk '{ print NR }'); do
+        _sl="$(printf "%s\n" "$_order" | sed -n "${_s}p")"
+        _dl="$(dub_for "$_sl")" || continue
+        [ "$_s" -gt 1 ] && info "Using ${_sl%% >*} for the sub video: it has a matching dub"
+        use_sub_line "$_sl"
+        dub_line="$_dl"
+        dub_audio="$(line_audio "$_dl")"
+        return 0
+    done
+
+    # 2. different hosts: look for one set of headers both of them accept
+    info "No dub on the same host as the sub, testing other combinations..."
+    for _s in 1 2 3; do
+        _sl="$(printf "%s\n" "$_order" | sed -n "${_s}p")"
+        [ -n "$_sl" ] || break
+        _sv="$(line_video "$_sl")"
+        _ss="$(printf "%s" "$_sl" | cut -d '|' -f 6)"
+        for _d in 1 2 3 4; do
+            _dl="$(printf "%s\n" "$dub_links" | sed -n "${_d}p")"
+            [ -n "$_dl" ] || break
+            _da="$(line_audio "$_dl")"
+            for _h in "$(line_hdrs "$_sl")" "$(line_hdrs "$_dl")"; do
+                _r="${_h%%|*}" _o="${_h#*|}"
+                probe "$_sv" "$_r" "$_o" && probe "$_da" "$_r" "$_o" || continue
+                [ "$use_subs" = 1 ] && [ -n "$_ss" ] && ! probe "$_ss" "$_r" "$_o" && continue
+                use_sub_line "$_sl"
+                refr="$_r" origin="$_o"
+                dub_line="$_dl"
+                dub_audio="$_da"
+                return 0
+            done
+        done
+    done
+
+    # 3. nothing fits: original audio rather than silence
+    use_sub_line "$(printf "%s\n" "$_order" | head -n 1)"
+    warn "The dub of episode $ep_no is on a host that rejects the sub stream's headers. Playing original audio; try another sub server with change_server or -s."
+    return 0
 }
 
 # total duration (seconds) of an HLS media playlist, empty on failure
@@ -372,26 +467,21 @@ check_sync() {
     _diff=$((_dv - _da))
     [ "$_diff" -lt 0 ] && _diff=$((-_diff))
     [ "$_diff" -gt 2 ] &&
-        printf "\33[2K\r\033[1;33mSub video %ss, dub audio %ss: they may drift. Adjust with -a or ctrl++ / ctrl+- in mpv.\033[0m\n" "$_dv" "$_da" >&2
+        warn "Sub video ${_dv}s, dub audio ${_da}s: they may drift. Adjust with -a or ctrl++ / ctrl+- in mpv."
     return 0
 }
 
 # --- playback ---------------------------------------------------------------
 
 play_episode() {
-    info "Fetching sub links for episode $ep_no..."
-    [ -n "$sub_line" ] || pick_sub
-    info "Fetching dub links for episode $ep_no..."
-    if ! pick_dub; then
-        printf "\33[2K\r\033[1;33mNo dub for episode %s, playing the sub version only\033[0m\n" "$ep_no" >&2
-    fi
+    info "Fetching sub and dub links for episode $ep_no..."
+    pick_streams
     [ "$use_subs" = 1 ] || sub_link=""
     [ -n "$dub_audio" ] && check_sync
 
     if [ "$debug" = 1 ]; then
-        printf "Sub stream:   %s\nVideo:        %s\nSubtitles:    %s\nDub stream:   %s\nDub audio:    %s\nReferer:      %s\nOrigin:       %s\n" \
-            "${sub_line%% >*}" "$video_link" "$sub_link" "${dub_line%% >*}" "$dub_audio" "$refr" "$origin"
-        sub_line=""
+        printf "Sub stream:   %s\nVideo:        %s\nSub audio:    %s\nSubtitles:    %s\nDub stream:   %s\nDub audio:    %s\nReferer:      %s\nOrigin:       %s\n" \
+            "${sub_line%% >*}" "$video_link" "$audio_link" "$sub_link" "${dub_line%% >*}" "$dub_audio" "$refr" "$origin"
         return 0
     fi
 
@@ -400,22 +490,26 @@ play_episode() {
     # forcing the hls demuxer would break a .vtt subtitle file, as ani-cli notes
     _hls_flag=""
     [ "$hls" = 1 ] && [ -z "$sub_link" ] && _hls_flag="--demuxer-lavf-format=hls"
-    # without a dub, fall back to the sub stream's own (separate) audio, if any
-    _audio="${dub_audio:-$audio_link}"
+    # dub first (the Lua script selects the first external audio track), then the
+    # sub stream's own audio track if it has a separate one: never silent
+    _sub_audio="$audio_link"
+    [ "$_sub_audio" = "$dub_audio" ] && _sub_audio=""
+    _title="${anime_title} Episode ${ep_no}"
+    [ -n "$dub_audio" ] && _title="$_title [sub video + dub audio]"
 
     wait
     # shellcheck disable=SC2086
     set -- --referrer="$refr" ${_hdr:+"$_hdr"} ${_hls_flag:+"$_hls_flag"} \
-        ${_audio:+--audio-file="$_audio"} ${sub_link:+--sub-file="$sub_link"} \
+        ${dub_audio:+--audio-file="$dub_audio"} ${_sub_audio:+--audio-file="$_sub_audio"} \
+        ${sub_link:+--sub-file="$sub_link"} \
         ${audio_delay:+--audio-delay="$audio_delay"} --script="$lua_script" \
-        $player_extra_flags --force-media-title="${anime_title} Episode ${ep_no} [sub video + dub audio]" "$video_link"
+        $player_extra_flags --force-media-title="$_title" "$video_link"
     if [ "$no_detach" = 1 ] || [ -n "$_range" ]; then
         mpv "$@"
     else
         nohup mpv "$@" >/dev/null 2>&1 &
     fi
     [ "$use_history" = 1 ] && update_history
-    sub_line=""
 }
 
 play() {
@@ -483,14 +577,13 @@ while cmd=$(printf "next\nreplay\nprevious\nselect\nchange_server\nquit" | nth "
         previous) ep_no=$(printf "%s\n" "$ep_list" | sed -n "/^${ep_no}$/{g;1!p;};h") ;;
         select) ep_no=$(printf "%s\n" "$ep_list" | nth "Select episode: " "$menu_multi_flag") ;;
         change_server)
-            [ -n "$sub_links" ] || pick_sub
+            # the choice sticks for the next episodes too (like -s and -q)
             _choice="$(printf "%s\n" "$sub_links" | sed 's| >.*||' | nl -w 2 | sed 's/^[[:space:]]//' |
                 menu "Select sub stream: " "" "$menu_extra_flags" | cut -d ' ' -f 1)"
             [ -z "$_choice" ] && continue
-            sub_line="$(printf "%s\n" "$sub_links" | sed -n "${_choice}p")"
-            links="$sub_line"
-            select_quality best
-            links="$sub_links"
+            _cl="$(printf "%s\n" "$sub_links" | sed -n "${_choice}p")"
+            quality="$(printf "%s" "$_cl" | cut -d ' ' -f 1)"
+            server="$(printf "%s" "$_cl" | cut -d ' ' -f 2)"
             ;;
         *) exit 0 ;;
     esac

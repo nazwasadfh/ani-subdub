@@ -29,15 +29,19 @@ in the track menu, so you can switch back to Japanese at any time (`#` in mpv).
 ## Features
 
 - **Streaming only.** No temporary files and no ffmpeg remuxing.
-- **Smart dub matching.** It prefers the same server as the sub stream, then the same
-  referer/origin, and among those the lightest stream, because only its audio is used.
+- **Smart sub + dub pairing.** The sub and dub streams are chosen as a pair that can be
+  played together: same server, or at least the same referer/origin. If the preferred
+  sub server has no usable dub, another server is used, and you are told about it.
+  For the dub, the lightest stream is taken, because only its audio is used.
 - **Fake dub detection.** Some servers return the original-audio stream under "dub".
   Those streams are skipped.
 - **Sync warning.** If the sub and dub streams differ in length, you get a warning.
   Fix the offset with `-a <seconds>` or live in mpv with `ctrl++` / `ctrl+-`.
 - **Dub audio is selected by default**, even when your `mpv.conf` sets `alang=jpn`.
 - **Shares ani-cli's history**, so `ani-cli -c` keeps working.
-- **Graceful fallback.** Episodes without a dub play the plain sub version.
+- **Never silent.** The original audio is always loaded as a second track. If an
+  episode has no dub, or no dub that works with the sub stream, you get the original
+  audio and a warning.
 - The fzf, rofi and dmenu menus, episode ranges and the next/previous/replay loop work as in ani-cli.
 
 ## Requirements
@@ -137,8 +141,18 @@ miruro_media <ep> sub  ──►  video + subtitles ─┐
 miruro_media <ep> dub  ──►  audio only ────────┘
 ```
 
-mpv sends one referer and origin for every file it opens. That is why the dub
-stream is taken from the same host as the sub stream whenever possible.
+mpv sends one referer and origin for every file it opens, and the streaming hosts
+check them on the playlist and on every segment. A dub from a host that expects other
+headers would play silently. So the streams are paired in three steps:
+
+1. Go through the sub streams in order of preference (`-s`, `-q`, has subtitles) and
+   take the first one with a dub on the same server or with the same referer/origin.
+2. If there is none, test with `curl` whether one set of headers works for both a sub
+   stream and a dub stream (playlist and first segment).
+3. If nothing works, play the sub stream with its original audio and show a warning.
+
+The dub audio is loaded first and the original audio second. A small Lua script selects
+the dub; the original stays one key press away (`#`).
 
 ### Compatibility check
 
@@ -166,8 +180,9 @@ the check fails.
 
 - If the dub is only available as a full video stream, mpv also downloads its video
   segments (it uses only the audio). The lowest dub quality is used to keep this small.
-- If the sub and dub streams sit on hosts that need different referers, the dub audio
-  may fail to load. `ani-subdub` warns you, and `-s <server>` lets you choose another server.
+- If an episode's dub exists only on hosts that need different headers than every
+  sub stream, the dub can't be played (mpv has no per-file headers). You get the
+  original audio and a warning instead of silence.
 - It depends on ani-cli's internal layout. If a future version changes it, the
   compatibility check stops it with a clear message until ani-subdub is updated.
 
