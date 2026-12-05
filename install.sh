@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/nazwasadfh/ani-subdub/main/install.sh | sh
 #
 # 1. requires ani-cli to be installed
-# 2. updates ani-cli (ani-cli -U, with sudo when its file is not writable)
+# 2. updates ani-cli (sudo ani-cli -U)
 # 3. installs ani-subdub to $BIN_DIR (default /usr/local/bin)
 # 4. creates the `anime` shortcut next to it
 #
@@ -25,6 +25,16 @@ die() {
 }
 info() { printf "\033[1;34m==> %s\033[0m\n" "$*"; }
 warn() { printf "\033[1;33mWarning: %s\033[0m\n" "$*" >&2; }
+
+# always sudo (unless already root): used for `sudo ani-cli -U`
+as_root() {
+    if [ "$(id -u)" -eq 0 ]; then
+        "$@"
+    else
+        command -v sudo >/dev/null || { printf "sudo is missing, cannot run: %s\n" "$*" >&2; return 1; }
+        sudo "$@"
+    fi
+}
 
 # run with sudo only when the target directory is not writable
 as_owner() {
@@ -61,7 +71,7 @@ done
 # 2. update ani-cli
 info "Updating ani-cli ($ani_cli)"
 command -v patch >/dev/null || warn "'patch' is missing, ani-cli -U will fail"
-as_owner "$(dirname "$ani_cli")" "$ani_cli" -U || warn "ani-cli update failed; continuing with the installed version"
+as_root "$ani_cli" -U || warn "ani-cli update failed; continuing with the installed version"
 
 # 3. install ani-subdub
 tmp="$(mktemp)" || die "mktemp failed"

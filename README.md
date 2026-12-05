@@ -57,12 +57,12 @@ curl -fsSL https://raw.githubusercontent.com/nazwasadfh/ani-subdub/main/install.
 No clone is needed. The installer:
 
 1. stops with an error if ani-cli is not installed,
-2. updates ani-cli (`ani-cli -U`, with `sudo` when its file is not writable),
+2. updates ani-cli with `sudo ani-cli -U`,
 3. downloads `ani-subdub` into `/usr/local/bin`,
 4. creates the **`anime`** shortcut, so you can just type `anime frieren`,
 5. checks that your ani-cli version is compatible.
 
-`sudo` is used only for directories you can't write to. To install somewhere
+For installing ani-subdub itself, `sudo` is used only if you can't write to the target directory. To install somewhere
 else, e.g. without root:
 
 ```sh
@@ -77,7 +77,7 @@ The installer never overwrites an existing `anime` command that isn't ani-subdub
 anime -U
 ```
 
-This updates ani-cli and ani-subdub, then runs the compatibility check.
+This runs `sudo ani-cli -U`, updates ani-subdub, then runs the compatibility check.
 
 ### Uninstalling
 

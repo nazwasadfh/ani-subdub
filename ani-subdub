@@ -82,6 +82,16 @@ help_info() {
     exit 0
 }
 
+# always sudo (unless already root): used for `sudo ani-cli -U`
+as_root() {
+    if [ "$(id -u)" -eq 0 ]; then
+        "$@"
+    else
+        command -v sudo >/dev/null || { printf "sudo is missing, cannot run: %s\n" "$*" >&2; return 1; }
+        sudo "$@"
+    fi
+}
+
 # runs a command, with sudo when the target directory is not writable
 as_owner() {
     _dir="$1" && shift
@@ -93,7 +103,7 @@ update_all() {
     _ani="${ANI_CLI_PATH:-$(command -v ani-cli)}"
     if [ -n "$_ani" ]; then
         printf "\033[1;34mUpdating ani-cli...\033[0m\n"
-        as_owner "$(dirname "$_ani")" "$_ani" -U || warn "ani-cli update failed, continuing"
+        as_root "$_ani" -U || warn "ani-cli update failed, continuing"
     else
         warn "ani-cli not found, skipping its update"
     fi
