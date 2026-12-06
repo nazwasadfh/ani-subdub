@@ -13,9 +13,9 @@
 
 ---
 
-## Why
+## why this?
 
-Dub releases are often re-encoded, cropped or come without the full English subtitles,
+There's No-reason why not. it acctually uses ani-cli. Dub releases are often re-encoded, cropped or come without the full English subtitles,
 and sub releases only carry Japanese audio. `ani-subdub` takes the best of both:
 
 | From the **sub** release | From the **dub** release |
