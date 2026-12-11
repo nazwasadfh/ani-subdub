@@ -90,10 +90,12 @@ fi
 tmp="$(mktemp)" || die "mktemp failed"
 trap 'rm -f "$tmp"' EXIT
 trap 'exit 130' INT HUP TERM
-info "Downloading ani-subdub"
-curl -fsSL "$raw/ani-subdub" -o "$tmp" || die "could not download $raw/ani-subdub"
+info "Downloading ani-subdub from GitHub"
+# cache-buster: raw.githubusercontent.com may serve a copy a few minutes old
+curl -fsSL -H 'Cache-Control: no-cache' "$raw/ani-subdub?$(date +%s)" -o "$tmp" || die "could not download $raw/ani-subdub"
 head -n 1 "$tmp" | grep -q '^#!/bin/sh' && grep -q '^version_number=' "$tmp" ||
     die "the downloaded file is not ani-subdub"
+new_version="$(sed -nE 's/^version_number="([^"]+)"$/\1/p' "$tmp")"
 
 if [ ! -d "$bin_dir" ]; then
     # sudo only if the nearest existing parent is not writable (else e.g. a
@@ -102,7 +104,7 @@ if [ ! -d "$bin_dir" ]; then
     while [ ! -d "$_parent" ]; do _parent="$(dirname "$_parent")"; done
     as_owner "$_parent" mkdir -p "$bin_dir"
 fi
-info "Installing to $bin_dir/ani-subdub"
+info "Installing ani-subdub $new_version to $bin_dir/ani-subdub"
 as_owner "$bin_dir" install -m 755 "$tmp" "$bin_dir/ani-subdub" || die "could not write $bin_dir/ani-subdub"
 
 # 4. `anime` shortcut, without overwriting someone else's program

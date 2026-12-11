@@ -1,6 +1,6 @@
 #!/bin/sh
-# ani-subdub: stream an anime episode in mpv with the video and subtitles of the
-# subbed release and the audio of the dubbed release. Nothing is downloaded.
+# ani-subdub: stream the dubbed release of an anime episode in mpv with the
+# English subtitles of the subbed release. Only the subtitle file is downloaded.
 #
 # The scraping code (miruro) is loaded at runtime from the installed ani-cli,
 # so fixes to its scraper reach this tool when ani-cli is updated.
@@ -20,7 +20,7 @@
 #
 # Parts adapted from ani-cli (https://github.com/pystardust/ani-cli), GPL-3.0.
 
-version_number="0.4.0"
+version_number="0.5.0"
 repo="nazwasadfh/ani-subdub"
 repo_raw="${ANI_SUBDUB_RAW:-https://raw.githubusercontent.com/$repo/main}"
 
@@ -38,8 +38,8 @@ help_info() {
     Usage:
       %s [options] [query]
 
-    Plays the video and English subtitles of the sub version together with
-    the audio of the dub version (like ani-cli --dub), streamed in mpv.
+    Plays the dub version (its own video and audio, so they are always in
+    sync) with the English subtitles of the sub version, streamed in mpv.
 
     Options:
       -e, --episode, -r, --range <ep>
@@ -47,15 +47,15 @@ help_info() {
       -S, --select-nth <n>
         Take the nth search result without asking
       -q, --quality <q>
-        Video quality of the sub stream: best (default), worst, 1080p, 720p...
+        Video quality: best (default), worst, 1080p, 720p...
       -s, --server <name>
-        Preferred server for the sub stream (e.g. HD-1, VidPlay)
-      -a, --audio-delay <sec>
-        Shift the dub audio, e.g. 0.5 or -1.2 (mpv keys ctrl++ / ctrl+- also work)
+        Preferred server (e.g. HD-1, VidPlay)
+      -d, --sub-delay <sec>
+        Shift the subtitles, e.g. 0.5 or -1.2 (mpv keys z / Z also work)
       --no-subs
         Do not load subtitles
       --no-sync
-        Do not measure and correct the dub offset (needs ffmpeg)
+        Do not measure and correct the subtitle offset (needs ffmpeg)
       --no-detach
         Keep mpv in the foreground (always the case for ranges)
       --no-history
@@ -63,7 +63,7 @@ help_info() {
       --rofi | --dmenu
         Menu program instead of fzf
       --debug
-        Print the chosen links and the measured dub offsets instead of playing
+        Print the chosen links and the measured subtitle offsets instead of playing
       --check
         Check that the installed ani-cli is compatible, then exit
       -U, --update
@@ -79,7 +79,7 @@ help_info() {
     Examples:
       %s frieren -e 1
       %s -q 720p -S 1 blue lock -e 5-6
-      %s -a 0.3 cyberpunk edgerunners
+      %s -d 0.3 cyberpunk edgerunners
     \n" "${0##*/}" "${0##*/}" "${0##*/}" "${0##*/}"
     exit 0
 }
@@ -113,7 +113,7 @@ update_all() {
     _self="$(readlink -f "$0")"
     _tmp="$(mktemp)" || die "mktemp failed"
     printf "\033[1;34mChecking for ani-subdub update...\033[0m\n"
-    curl -fsSL "$repo_raw/ani-subdub" -o "$_tmp" || {
+    curl -fsSL -H 'Cache-Control: no-cache' "$repo_raw/ani-subdub?$(date +%s)" -o "$_tmp" || {
         rm -f "$_tmp"
         die "Could not download $repo_raw/ani-subdub"
     }
@@ -148,7 +148,7 @@ use_sync=1
 debug=0
 check_only=0
 show_version=0
-audio_delay=""
+sub_delay=""
 server=""
 index=""
 ep_no=""
@@ -177,9 +177,9 @@ while [ $# -gt 0 ]; do
             [ $# -lt 2 ] && die "missing argument!"
             server="$2" && shift
             ;;
-        -a | --audio-delay)
+        -d | --sub-delay)
             [ $# -lt 2 ] && die "missing argument!"
-            audio_delay="$2" && shift
+            sub_delay="$2" && shift
             ;;
         --no-subs) use_subs=0 ;;
         --no-sync) use_sync=0 ;;
@@ -292,22 +292,21 @@ if [ "$use_history" = 1 ]; then
     [ -f "$histfile" ] || : >"$histfile"
 fi
 
-# mpv picks external audio by default, but an alang/aid in the user's config can
-# override that. This script selects the dub (external) audio track explicitly.
-# It also applies the dub offsets measured by sync_job (see "dub sync" below):
-# the map file holds "<video time> <offset>" lines, the dub track gets
-# audio-delay = -offset from that time on. Changes made with ctrl++ / ctrl+- are kept.
+# The Lua script selects the subtitle and audio files given on the command line
+# (an slang/alang in the user's config could pick others) and applies the
+# subtitle offsets measured by sync_job (see "subtitle sync" below): the map file
+# holds "<video time> <offset>" lines, the subtitles get sub-delay = offset
+# from that time on. Changes made with z / Z in mpv are kept.
 cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/ani-subdub"
 lua_script="$cache_dir/ani-subdub.lua"
 if [ "$debug" = 0 ]; then
     [ -d "$cache_dir" ] || mkdir -p "$cache_dir"
     rm -f "$cache_dir/select-dub-audio.lua"
-    # maps of players that did not exit cleanly
-    find "$cache_dir" -name 'sync-*.map' -mtime +1 -exec rm -f {} + 2>/dev/null
+    # maps and subtitles of players that are long gone
+    find "$cache_dir" \( -name 'sync-*.map' -o -name 'subs-*' \) -mtime +1 -exec rm -f {} + 2>/dev/null
     cat >"$lua_script" <<'EOF'
 local map_path = mp.get_opt("ani-subdub-map")
-local has_dub = mp.get_opt("ani-subdub-dub") == "1"
-local dub_id, map, map_size, applied = nil, {}, -1, 0
+local sub_id, map, map_size, applied = nil, {}, -1, 0
 
 local function load_map()
     if not map_path then return end
@@ -336,27 +335,30 @@ end
 
 local function update()
     local want = 0
-    if dub_id and mp.get_property_native("aid") == dub_id then
+    if sub_id and mp.get_property_native("sid") == sub_id then
         local pos = mp.get_property_number("time-pos")
         if not pos then return end
-        want = -offset_at(pos)
+        want = offset_at(pos)
     end
     if math.abs(want - applied) < 0.05 then return end
-    local cur = mp.get_property_number("audio-delay", 0)
-    mp.set_property_number("audio-delay", cur - applied + want)
+    local cur = mp.get_property_number("sub-delay", 0)
+    mp.set_property_number("sub-delay", cur - applied + want)
     if math.abs(want - applied) >= 0.3 then
-        mp.osd_message(string.format("ani-subdub: dub audio shifted %+.1f s", want), 3)
+        mp.osd_message(string.format("ani-subdub: subtitles shifted %+.1f s", want), 3)
     end
     applied = want
 end
 
 mp.register_event("file-loaded", function()
+    local a, s = nil, nil
     for _, t in ipairs(mp.get_property_native("track-list") or {}) do
-        if t.type == "audio" and t.external then
-            if has_dub then dub_id = t.id end
-            mp.set_property_number("aid", t.id)
-            break
-        end
+        if t.external and t.type == "audio" and not a then a = t.id end
+        if t.external and t.type == "sub" and not s then s = t.id end
+    end
+    if a then mp.set_property_number("aid", a) end
+    if s then
+        mp.set_property_number("sid", s)
+        if map_path then sub_id = s end
     end
     load_map()
     update()
@@ -364,7 +366,7 @@ end)
 
 if map_path then
     mp.observe_property("time-pos", "number", update)
-    mp.observe_property("aid", "native", update)
+    mp.observe_property("sid", "native", update)
     mp.add_periodic_timer(2, function() load_map(); update() end)
     -- also tells sync_job to stop
     mp.register_event("shutdown", function() os.remove(map_path) end)
@@ -382,7 +384,6 @@ if [ "$use_sync" = 1 ] && command -v ffmpeg >/dev/null; then
 fi
 sync_pid=""
 mpv_pid=""
-probe_budget=40
 
 trap 'tput sgr0 2>/dev/null; rm -f "${histfile}.new"; [ -n "$sync_pid" ] && kill "$sync_pid" 2>/dev/null; exit 1' INT HUP TERM
 
@@ -391,37 +392,32 @@ trap 'tput sgr0 2>/dev/null; rm -f "${histfile}.new"; [ -n "$sync_pid" ] && kill
 # link line format (from ani-cli miruro_media):
 #   <quality> <server> >video_url|referer|origin|hls|audio_url|sub_url
 #
-# mpv sends ONE referer/origin for every file it opens, and the hosts check it
-# on the playlist and on every segment. So the sub video and the dub audio must
-# come from hosts that accept the same headers, or the dub plays silently.
+# The dub stream is played as it is: its video and its audio come from the same
+# release, so they are always in sync. Only the subtitle file is taken from the
+# sub release. It is fetched with curl using the sub stream's own headers (mpv
+# can send only one referer/origin, the one of the dub host), so any sub host
+# works.
 
 # fields of a link line
 line_video() { printf "%s" "$1" | cut -d '|' -f 1 | sed 's/^[^>]*>//'; }
-line_hdrs() { printf "%s" "$1" | cut -d '|' -f 2,3; }
-line_audio() {
-    # a separate audio rendition is lighter than the full video stream
-    _la="$(printf "%s" "$1" | cut -d '|' -f 5)"
-    [ -n "$_la" ] && printf "%s" "$_la" || line_video "$1"
-}
+line_server() { printf "%s" "$1" | cut -d ' ' -f 2; }
+line_field() { printf "%s" "$1" | cut -d '|' -f "$2"; }
 
-# sets video_link refr origin hls audio_link sub_link from a sub line
-use_sub_line() {
-    sub_line="$1"
-    IFS='|' read -r video_link refr origin hls audio_link sub_link <<EOF
+# sets video_link refr origin hls audio_link line_subs from the played line
+use_line() {
+    play_line="$1"
+    IFS='|' read -r video_link refr origin hls audio_link line_subs <<EOF
 $1
 EOF
     video_link="${video_link#*>}"
 }
 
-# sub links in order of preference: --server, then --quality, then with
-# subtitles. Nothing is excluded: a stream that has a usable dub beats a
-# preferred one that has none.
-sub_order() {
-    _so="$sub_links"
-    [ -n "$server" ] && ! printf "%s\n" "$_so" | awk -v s="$server" 'tolower($2) == tolower(s) { f = 1 } END { exit !f }' &&
-        warn "Server $server not found for episode $ep_no"
-    [ "$quality" = worst ] && _so="$(printf "%s\n" "$_so" | sed '1!G;h;$!d')"
-    printf "%s\n" "$_so" | awk -F '|' -v q="$quality" -v subs="$use_subs" -v srv="$server" '
+# links ($1) in order of preference: --server, then --quality, then (when $2
+# is 1) with subtitles
+rank_links() {
+    _rl="$1"
+    [ "$quality" = worst ] && _rl="$(printf "%s\n" "$_rl" | sed '1!G;h;$!d')"
+    printf "%s\n" "$_rl" | awk -F '|' -v q="$quality" -v subs="$2" -v srv="$server" '
         NF {
             r = 0
             split($1, w, " ")
@@ -441,162 +437,124 @@ fetch_dubs() {
     dub_links="$(printf "%s\n" "$links" | while IFS= read -r _l; do
         [ -n "$_l" ] || continue
         _v="$(line_video "$_l")"
-        _a="$(printf "%s" "$_l" | cut -d '|' -f 5)"
+        _a="$(line_field "$_l" 5)"
         printf "%s\n" "$_sub_urls" | grep -qxF -e "$_v" ${_a:+-e "$_a"} || printf "%s\n" "$_l"
     done)"
     [ -n "$dub_links" ]
 }
 
-# dub line with the same referer+origin as a sub line (mpv sends one set of
-# headers, so a matching server name alone is not enough). Among those: same
-# server, then one with a separate audio rendition, then the lowest quality
-# (only its audio is used).
-dub_for() {
-    _df="$(printf "%s\n" "$dub_links" | grep -F "|$(line_hdrs "$1")|")"
-    [ -n "$_df" ] || return 1
-    _df_srv="$(printf "%s" "$1" | cut -d ' ' -f 2)"
-    _df_pick="$(printf "%s\n" "$_df" | awk -v s="$_df_srv" '$2 == s')"
-    [ -n "$_df_pick" ] && _df="$_df_pick"
-    _df_pick="$(printf "%s\n" "$_df" | awk -F '|' '$5 != ""')"
-    [ -n "$_df_pick" ] && _df="$_df_pick"
-    printf "%s\n" "$_df" | tail -n 1
-}
-
-# can this url be streamed with these headers? $1 url, $2 referer, $3 origin
-# for an HLS playlist the first entry (segment or sub-playlist) is tried too
-probe() {
-    _pb="$($curl_exe -sL -A "$agent" --max-time 5 ${2:+-e "$2"} ${3:+-H "Origin: $3"} -r 0-65535 \
-        -w '\n%{http_code}' "$1" 2>/dev/null)" || return 1
-    case "$(printf "%s" "$_pb" | tail -n 1)" in 2??) ;; *) return 1 ;; esac
-    printf "%s" "$_pb" | head -n 1 | grep -q '#EXTM3U' || return 0
-    _pn="$(printf "%s\n" "$_pb" | sed '$d' | tr -d '\r' | grep -v '^#' | grep -m 1 .)"
-    [ -n "$_pn" ] || return 0
-    case "$_pn" in
-        http*) ;;
-        //*) _pn="https:$_pn" ;;
-        /*) _pn="$(printf "%s" "$1" | cut -d / -f 1-3)$_pn" ;;
-        *) _pn="${1%%\?*}" && _pn="${_pn%/*}/$_pn" ;;
-    esac
-    case "$($curl_exe -s -A "$agent" --max-time 5 ${2:+-e "$2"} ${3:+-H "Origin: $3"} -r 0-1023 \
-        -o /dev/null -w '%{http_code}' "$_pn" 2>/dev/null)" in
-        2??) return 0 ;;
-        *) return 1 ;;
-    esac
-}
-
-# probe with memory: the same url+headers are often tested several times
-probe_memo=""
-probe_cached() {
-    _pk="$1|$2|$3"
-    case "$probe_memo" in
-        *"
-ok $_pk
-"*) return 0 ;;
-        *"
-no $_pk
-"*) return 1 ;;
-    esac
-    if probe "$@"; then
-        probe_memo="$probe_memo
-ok $_pk
-"
-        return 0
-    fi
-    probe_memo="$probe_memo
-no $_pk
-"
-    return 1
-}
-
-# Picks the sub stream and the dub stream together.
-# sets: sub_line (+ use_sub_line fields), dub_line, dub_audio
+# Picks the played stream (the dub, else the sub) and the subtitles.
+# sets: is_dub, play_links, play_line (+ use_line fields), sub_line, sub_link
 pick_streams() {
-    sub_line="" dub_line="" dub_audio=""
-    miruro_media "$ep_no" sub || die "No sub sources for episode $ep_no!"
-    sub_links="$links"
-    _order="$(sub_order)"
-    if ! fetch_dubs; then
+    is_dub=0 sub_line="" sub_link=""
+    sub_links=""
+    miruro_media "$ep_no" sub && sub_links="$links"
+    if fetch_dubs; then
+        is_dub=1
+        play_links="$dub_links"
+    else
+        [ -n "$sub_links" ] || die "No sources for episode $ep_no!"
         warn "No dub for episode $ep_no, playing the sub version with original audio"
-        use_sub_line "$(printf "%s\n" "$_order" | head -n 1)"
+        play_links="$sub_links"
+    fi
+    [ -n "$server" ] && ! printf "%s\n" "$play_links" | awk -v s="$server" 'tolower($2) == tolower(s) { f = 1 } END { exit !f }' &&
+        warn "Server $server not found for episode $ep_no"
+    use_line "$(rank_links "$play_links" "$((1 - is_dub))" | head -n 1)"
+    [ "$use_subs" = 1 ] || return 0
+
+    if [ "$is_dub" = 0 ]; then
+        sub_line="$play_line" sub_link="$line_subs"
+        [ -n "$sub_link" ] || warn "This stream has no separate subtitles"
         return 0
     fi
-
-    # 1. a sub stream that has a dub on the same host (no network checks needed)
-    for _s in $(printf "%s\n" "$_order" | awk '{ print NR }'); do
-        _sl="$(printf "%s\n" "$_order" | sed -n "${_s}p")"
-        _dl="$(dub_for "$_sl")" || continue
-        [ "$_s" -gt 1 ] && info "Using ${_sl%% >*} for the sub video: it has a matching dub"
-        use_sub_line "$_sl"
-        dub_line="$_dl"
-        dub_audio="$(line_audio "$_dl")"
-        return 0
-    done
-
-    # 2. different hosts: look for one set of headers both of them accept.
-    # Every probe can take a few seconds, so the search has a time limit.
-    info "No dub with the sub stream's headers, testing other combinations (max ${probe_budget}s)..."
-    _deadline=$(($(date +%s) + probe_budget))
-    for _s in 1 2 3; do
-        _sl="$(printf "%s\n" "$_order" | sed -n "${_s}p")"
-        [ -n "$_sl" ] || break
-        _sv="$(line_video "$_sl")"
-        _ss="$(printf "%s" "$_sl" | cut -d '|' -f 6)"
-        for _d in 1 2 3 4; do
-            _dl="$(printf "%s\n" "$dub_links" | sed -n "${_d}p")"
-            [ -n "$_dl" ] || break
-            _da="$(line_audio "$_dl")"
-            for _h in "$(line_hdrs "$_sl")" "$(line_hdrs "$_dl")"; do
-                [ "$(date +%s)" -lt "$_deadline" ] || break 3
-                _r="${_h%%|*}" _o="${_h#*|}"
-                probe_cached "$_sv" "$_r" "$_o" && probe_cached "$_da" "$_r" "$_o" || continue
-                [ "$use_subs" = 1 ] && [ -n "$_ss" ] && ! probe_cached "$_ss" "$_r" "$_o" && continue
-                use_sub_line "$_sl"
-                refr="$_r" origin="$_o"
-                dub_line="$_dl"
-                dub_audio="$_da"
-                return 0
-            done
-        done
-    done
-
-    # 3. nothing fits: original audio rather than silence
-    use_sub_line "$(printf "%s\n" "$_order" | head -n 1)"
-    warn "The dub of episode $ep_no is on a host that rejects the sub stream's headers. Playing original audio; try another sub server with change_server or -s."
-    return 0
+    # subtitles of the sub release, preferably from the dub's server (more
+    # likely the same cut, so a smaller offset to correct)
+    sub_line="$(printf "%s\n" "$sub_links" | awk -F '|' -v s="$(line_server "$play_line")" '
+        $6 != "" { split($1, w, " "); printf "%d\t%s\n", w[2] != s, $0 }' |
+        sort -s -n -k 1,1 | cut -f 2- | head -n 1)"
+    if [ -n "$sub_line" ]; then
+        sub_link="$(line_field "$sub_line" 6)"
+    elif [ -n "$line_subs" ]; then
+        warn "The sub release of episode $ep_no has no separate subtitles, using the dub's own"
+        sub_link="$line_subs"
+    else
+        warn "No subtitles found for episode $ep_no (the sub release may have them burned into its video)"
+    fi
 }
 
-# --- dub sync ---------------------------------------------------------------
+# downloads the subtitles with the headers of the stream they belong to.
+# sets: sub_file (a local file, else the url as a fallback)
+fetch_subs() {
+    sub_file="$sub_link"
+    [ -n "$sub_link" ] && [ -n "$sub_line" ] && [ "$is_dub" = 1 ] || return 0
+    _sf="$cache_dir/subs-$$-$(printf "%s" "$ep_no" | tr -c '[:alnum:].' _)"
+    _sr="$(line_field "$sub_line" 2)" _so="$(line_field "$sub_line" 3)"
+    if $curl_exe -fsSL -A "$agent" ${_sr:+-e "$_sr"} ${_so:+-H "Origin: $_so"} --max-time 15 "$sub_link" -o "$_sf" 2>/dev/null &&
+        [ -s "$_sf" ]; then
+        # the hosts disguise the file name (.jpeg...): name it by its content
+        if grep -q '^\[Script Info\]' "$_sf"; then _ext=ass
+        elif grep -q -- '-->' "$_sf" && ! grep -q 'WEBVTT' "$_sf" && grep -q '^[0-9][0-9]*[[:space:]]*$' "$_sf"; then _ext=srt
+        else _ext=vtt
+        fi
+        mv -f "$_sf" "$_sf.$_ext" && sub_file="$_sf.$_ext"
+    else
+        rm -f "$_sf"
+        warn "Could not download the subtitles, letting mpv try"
+    fi
+}
+
+# --- subtitle sync ----------------------------------------------------------
 #
-# The sub and dub releases are not always the same cut: the dub can have a
-# logo at the start or a few seconds added or removed here and there, so the
-# offset between them changes during the episode. mpv aligns both files at
-# their start, so this is not visible in the timestamps.
+# The subtitles are timed for the sub release, the picture is the dub's. The
+# two are not always the same cut: the dub can have a logo at the start or a
+# few seconds added or removed here and there, so the offset between them
+# changes during the episode.
 #
 # Music and sound effects are the same in both versions. sync_job compares the
 # loudness envelope (one value per 20 ms) of the original audio with that of
 # the dub at points through the episode, finds the shift where they match best,
-# and writes "<video time> <offset>" lines to a map file that the Lua script
-# applies while playing. Where the offset changes, the change is located by
-# bisection to about 20 s. A point is accepted only when two different
-# features (level and onsets) give the same shift.
+# and writes "<dub time> <offset>" lines to a map file; the Lua script delays
+# the subtitles by that offset while playing. Where the offset changes, the
+# change is located by bisection to about 20 s. A point is accepted only when
+# two different features (level and onsets) give the same shift.
 
-# total duration (seconds) of a stream, empty when unknown. $1 url, $2 hls
+# "Referer/Origin" header block for ffmpeg. $1 referer, $2 origin
+hdr_block() {
+    printf "Referer: %s\r\n" "$1"
+    [ -n "$2" ] && printf "Origin: %s\r\n" "$2"
+}
+
+# total duration (seconds) of a stream, empty when unknown.
+# $1 url, $2 hls, $3 referer, $4 origin
 media_duration() {
     if [ "$2" = 1 ]; then
-        $curl_exe -sL -A "$agent" --max-time 8 -e "$refr" ${origin:+-H "Origin: $origin"} "$1" 2>/dev/null |
+        $curl_exe -sL -A "$agent" --max-time 8 ${3:+-e "$3"} ${4:+-H "Origin: $4"} "$1" 2>/dev/null |
             awk -F '[:,]' '/^#EXTINF:/ { s += $2; n++ } END { if (n) printf "%d", s }'
     elif command -v ffprobe >/dev/null; then
-        ffprobe -v error -user_agent "$agent" -headers "$sync_hdrs" -show_entries format=duration \
+        ffprobe -v error -user_agent "$agent" -headers "$(hdr_block "$3" "$4")" -show_entries format=duration \
             -of csv=p=0 "$1" 2>/dev/null | cut -d . -f 1
     fi
 }
 
-# loudness envelope: one RMS level (dB) per 20 ms. $1 url, $2 start, $3 length
-# The first line is "S <timestamp of the first value>": on these HLS streams
-# ffmpeg starts at the segment boundary before $2, not at $2.
+# the lightest url with the audio of a line ($1) from the list $2: its separate
+# audio rendition, else the lowest quality of the same server and headers (same
+# release, fewer bytes), else its own video
+light_audio() {
+    _la="$(line_field "$1" 5)"
+    if [ -z "$_la" ]; then
+        _ll="$(printf "%s\n" "$2" | awk -v s="$(line_server "$1")" '$2 == s' |
+            grep -F "|$(line_field "$1" 2,3)|" | tail -n 1)"
+        [ -n "$_ll" ] && _la="$(line_field "$_ll" 5)" && [ -z "$_la" ] && _la="$(line_video "$_ll")"
+    fi
+    [ -n "$_la" ] && printf "%s" "$_la" || line_video "$1"
+}
+
+# loudness envelope: one RMS level (dB) per 20 ms. $1 url, $2 start, $3 length,
+# $4 headers. The first line is "S <timestamp of the first value>": on these
+# HLS streams ffmpeg starts at the segment boundary before $2, not at $2.
 sync_env() {
     # shellcheck disable=SC2086
-    ffmpeg -v error -nostdin -rw_timeout 15000000 -user_agent "$agent" -headers "$sync_hdrs" \
+    ffmpeg -v error -nostdin -rw_timeout 15000000 -user_agent "$agent" -headers "$4" \
         $sync_hls_opt -copyts -ss "$2" -t "$3" -i "$1" -vn -sn -dn -ac 1 \
         -af "aresample=8000,asetnsamples=n=160:p=0,astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-" \
         -f null - 2>/dev/null |
@@ -608,8 +566,8 @@ sync_env() {
 # own start). sets: sync_ref_st, sync_dub_st
 sync_starts() {
     for _try in 1 2 3; do
-        [ -n "$sync_ref_st" ] || sync_ref_st="$(sync_env "$sync_ref" 0 0.2 | sed -n 's/^S //p')"
-        [ -n "$sync_dub_st" ] || sync_dub_st="$(sync_env "$dub_audio" 0 0.2 | sed -n 's/^S //p')"
+        [ -n "$sync_ref_st" ] || sync_ref_st="$(sync_env "$sync_ref" 0 0.2 "$sync_ref_hdrs" | sed -n 's/^S //p')"
+        [ -n "$sync_dub_st" ] || sync_dub_st="$(sync_env "$sync_dub" 0 0.2 "$sync_dub_hdrs" | sed -n 's/^S //p')"
         [ -n "$sync_ref_st" ] && [ -n "$sync_dub_st" ] && return 0
         sleep 2
     done
@@ -656,14 +614,14 @@ END {
     printf "%.2f\n", tb + lr * 0.02 - ta
 }'
 
-# offset of the dub at video time $1, window $2 s, expected offset $3, search +-$4 s
+# offset of the dub at sub time $1, window $2 s, expected offset $3, search +-$4 s
 # fails with 2 past the end of the reference stream
 sync_measure() {
     _ds="$(awk -v t="$1" -v p="$3" -v l="$4" 'BEGIN { d = t + p - l; printf "%.2f", d < 0 ? 0 : d }')"
     # + one segment: the dub may start up to a segment early
     _dl="$(awk -v t="$1" -v w="$2" -v p="$3" -v l="$4" -v d="$_ds" 'BEGIN { printf "%.2f", t + p + l + w - d + 10 }')"
-    sync_env "$sync_ref" "$1" "$2" >"$sync_tmp/a" &
-    sync_env "$dub_audio" "$_ds" "$_dl" >"$sync_tmp/b" &
+    sync_env "$sync_ref" "$1" "$2" "$sync_ref_hdrs" >"$sync_tmp/a" &
+    sync_env "$sync_dub" "$_ds" "$_dl" "$sync_dub_hdrs" >"$sync_tmp/b" &
     wait
     [ "$(wc -l <"$sync_tmp/a")" -ge $(($2 * 40)) ] || return 2
     awk -v rst="$sync_ref_st" -v dst="$sync_dub_st" "$sync_xcorr" "$sync_tmp/a" "$sync_tmp/b"
@@ -671,11 +629,13 @@ sync_measure() {
 
 sync_near() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a - b <= 0.3 && b - a <= 0.3) }'; }
 
-# from video time $1 the dub is $2 s late
+# from sub time $1 the dub is $2 s late. The map is keyed by dub (= playing
+# video) time, which is sub time + offset.
 sync_put() {
     [ -e "$sync_map" ] || exit 0
-    printf "%s %s\n" "$1" "$2" >>"$sync_map"
-    [ "$debug" = 1 ] && printf "Dub offset:   from %d:%02d  %s s\n" $(($1 / 60)) $(($1 % 60)) "$2"
+    _pt_dub="$(awk -v t="$1" -v o="$2" 'BEGIN { d = t + o; printf "%.1f", d < 0 ? 0 : d }')"
+    printf "%s %s\n" "$_pt_dub" "$2" >>"$sync_map"
+    [ "$debug" = 1 ] && printf "Subs offset:  from %d:%02d  %s s\n" $((${_pt_dub%.*} / 60)) $((${_pt_dub%.*} % 60)) "$2"
 }
 
 # runs in the background (in a subshell) until done or the map file is gone
@@ -695,9 +655,9 @@ sync_job() {
         _o="$sync_first"
     else
         _o="$(sync_measure 0 "$_W" 0 30)"
-        # the reference may refuse these headers: fall back to the sub video
-        if [ $? = 2 ] && [ "$sync_ref" != "$video_link" ]; then
-            sync_ref="$video_link" sync_ref_st=""
+        # the reference may refuse to be read: fall back to the sub video
+        if [ $? = 2 ] && [ "$sync_ref" != "$sync_ref_video" ]; then
+            sync_ref="$sync_ref_video" sync_ref_st=""
             sync_starts || exit 0
             _o="$(sync_measure 0 "$_W" 0 30)"
         fi
@@ -713,7 +673,7 @@ sync_job() {
                 sync_near "$_qo" 0 || { _all=0 && break; }
             done
             if [ "$_all" = 1 ]; then
-                [ "$debug" = 1 ] && printf "Dub offset:   the same at the middle and the end\n"
+                [ "$debug" = 1 ] && printf "Subs offset:  the same at the middle and the end\n"
                 exit 0
             fi
         fi
@@ -753,42 +713,38 @@ sync_job() {
         _pt=$_t _prev="$_o"
         _t=$((_t + _step))
     done
-    [ "$debug" = 1 ] && [ -n "$_pt" ] && printf "Dub offset:   no other changes up to %d:%02d\n" $((_pt / 60)) $((_pt % 60))
+    [ "$debug" = 1 ] && [ -n "$_pt" ] && printf "Subs offset:  no other changes up to %d:%02d\n" $((_pt / 60)) $((_pt % 60))
     exit 0
 }
 
 # starts sync_job for the current episode. sets sync_map, sync_pid
 start_sync() {
     sync_map="" sync_pid=""
-    [ "$sync_ok" = 1 ] && [ -n "$dub_audio" ] || return 0
-    # original audio of the sub release: its separate rendition, else the
-    # lowest quality of the same server (same release, fewer bytes)
-    sync_ref="$audio_link"
-    if [ -z "$sync_ref" ]; then
-        _sr="$(printf "%s\n" "$sub_links" | awk -v s="$(printf "%s" "$sub_line" | cut -d ' ' -f 2)" '$2 == s' |
-            grep -F "|$refr|$origin|" | tail -n 1)"
-        [ -n "$_sr" ] && sync_ref="$(line_audio "$_sr")"
-        [ -n "$sync_ref" ] || sync_ref="$video_link"
-    fi
-    _dub_hls="$(printf "%s" "$dub_line" | cut -d '|' -f 4)"
-    sync_dur="$(media_duration "$video_link" "$hls")"
-    _dd="$(media_duration "$dub_audio" "$_dub_hls")"
+    [ "$sync_ok" = 1 ] && [ "$is_dub" = 1 ] && [ -n "$sub_line" ] && [ -n "$sub_file" ] || return 0
+    # reference: original audio of the release the subtitles belong to
+    sync_ref="$(light_audio "$sub_line" "$sub_links")"
+    sync_ref_video="$(line_video "$sub_line")"
+    sync_ref_hdrs="$(hdr_block "$(line_field "$sub_line" 2)" "$(line_field "$sub_line" 3)")"
+    sync_dub="$(light_audio "$play_line" "$dub_links")"
+    sync_dub_hdrs="$(hdr_block "$refr" "$origin")"
+    sync_dur="$(media_duration "$sync_ref_video" "$(line_field "$sub_line" 4)" \
+        "$(line_field "$sub_line" 2)" "$(line_field "$sub_line" 3)")"
+    _dd="$(media_duration "$video_link" "$hls" "$refr" "$origin")"
     sync_same_len=0
     if [ -n "$sync_dur" ] && [ -n "$_dd" ]; then
         _diff=$((sync_dur - _dd))
         [ "$_diff" -lt 0 ] && _diff=$((-_diff))
         [ "$_diff" -le 1 ] && sync_same_len=1
-        [ "$_diff" -gt 2 ] && info "Sub video ${sync_dur}s, dub ${_dd}s: different cuts, the dub offset is corrected while playing"
+        [ "$_diff" -gt 2 ] && info "Sub release ${sync_dur}s, dub ${_dd}s: different cuts, the subtitles are shifted while playing"
     fi
     sync_map="$cache_dir/sync-$$-$(date +%s).map"
     [ "$debug" = 1 ] && sync_map="$(mktemp)"
     : >"$sync_map"
-    # lengths differ: the dub is almost surely out of sync from the start, so
-    # measure that before mpv starts (else the video would freeze for the
-    # correction a few seconds into the episode)
+    # lengths differ: the subtitles are almost surely off from the start, so
+    # measure that before mpv starts
     sync_first=""
     if [ "$sync_same_len" = 0 ] && [ "$debug" = 0 ]; then
-        info "Measuring the dub offset..."
+        info "Measuring the subtitle offset..."
         sync_first="$(
             LC_ALL=C && export LC_ALL
             sync_tmp="$(mktemp -d)" || exit 1
@@ -797,11 +753,13 @@ start_sync() {
             sync_starts || exit 1
             sync_measure 0 45 0 30
         )"
-        [ -n "$sync_first" ] && printf "0 %s\n" "$sync_first" >>"$sync_map" &&
-            ! sync_near "$sync_first" 0 && info "Dub offset at the start: $sync_first s (corrected)"
+        if [ -n "$sync_first" ]; then
+            (LC_ALL=C sync_put 0 "$sync_first")
+            sync_near "$sync_first" 0 || info "Subtitle offset at the start: $sync_first s (corrected)"
+        fi
     fi
     if [ "$debug" = 1 ]; then
-        info "Measuring the dub offset (ctrl+c to stop)..."
+        info "Measuring the subtitle offset (ctrl+c to stop)..."
         (sync_job)
         rm -f "$sync_map"
     else
@@ -817,50 +775,43 @@ stop_sync() {
 
 # without ffmpeg (or with --no-sync) only warn about a length difference
 check_sync() {
-    _dv="$(media_duration "$video_link" "$hls")"
-    _da="$(media_duration "$dub_audio" "$(printf "%s" "$dub_line" | cut -d '|' -f 4)")"
+    [ "$is_dub" = 1 ] && [ -n "$sub_line" ] && [ -n "$sub_file" ] || return 0
+    _dv="$(media_duration "$(line_video "$sub_line")" "$(line_field "$sub_line" 4)" \
+        "$(line_field "$sub_line" 2)" "$(line_field "$sub_line" 3)")"
+    _da="$(media_duration "$video_link" "$hls" "$refr" "$origin")"
     [ -n "$_dv" ] && [ -n "$_da" ] || return 0
     _diff=$((_dv - _da))
     [ "$_diff" -lt 0 ] && _diff=$((-_diff))
     [ "$_diff" -le 2 ] && return 0
     _hint=""
     [ "$use_sync" = 1 ] && _hint=" Install ffmpeg for automatic sync."
-    warn "Sub video ${_dv}s, dub audio ${_da}s: they may drift. Adjust with -a or ctrl++ / ctrl+- in mpv.$_hint"
+    warn "Sub release ${_dv}s, dub ${_da}s: the subtitles may drift. Adjust with -d or z / Z in mpv.$_hint"
 }
-
 # --- playback ---------------------------------------------------------------
 
 play_episode() {
     stop_sync
     info "Fetching sub and dub links for episode $ep_no..."
     pick_streams
-    [ "$use_subs" = 1 ] || sub_link=""
-    sync_hdrs="Referer: $refr
-${origin:+Origin: $origin
-}"
-    [ -n "$dub_audio" ] && [ "$sync_ok" = 0 ] && check_sync
+    [ "$sync_ok" = 0 ] && check_sync
 
     if [ "$debug" = 1 ]; then
-        printf "Sub stream:   %s\nVideo:        %s\nSub audio:    %s\nSubtitles:    %s\nDub stream:   %s\nDub audio:    %s\nReferer:      %s\nOrigin:       %s\n" \
-            "${sub_line%% >*}" "$video_link" "$audio_link" "$sub_link" "${dub_line%% >*}" "$dub_audio" "$refr" "$origin"
+        printf "Played:       %s (%s)\nVideo:        %s\nAudio:        %s\nReferer:      %s\nOrigin:       %s\nSubs from:    %s\nSubtitles:    %s\n" \
+            "${play_line%% >*}" "$([ "$is_dub" = 1 ] && echo dub || echo sub)" "$video_link" "$audio_link" \
+            "$refr" "$origin" "${sub_line%% >*}" "$sub_link"
+        sub_file="$sub_link"
         start_sync
         return 0
     fi
 
+    fetch_subs
     _hdr=""
     [ -n "$origin" ] && _hdr="--http-header-fields=Origin: $origin"
-    # forcing the hls demuxer would break a .vtt subtitle file, as ani-cli notes.
-    # It applies to every file mpv opens, so the dub must be HLS too.
+    # forcing the hls demuxer would break a subtitle file, as ani-cli notes
     _hls_flag=""
-    [ "$hls" = 1 ] && [ -z "$sub_link" ] &&
-        { [ -z "$dub_audio" ] || [ "$(printf "%s" "$dub_line" | cut -d '|' -f 4)" = 1 ]; } &&
-        _hls_flag="--demuxer-lavf-format=hls"
-    # dub first (the Lua script selects the first external audio track), then the
-    # sub stream's own audio track if it has a separate one: never silent
-    _sub_audio="$audio_link"
-    [ "$_sub_audio" = "$dub_audio" ] && _sub_audio=""
+    [ "$hls" = 1 ] && [ -z "$sub_file" ] && _hls_flag="--demuxer-lavf-format=hls"
     _title="${anime_title} Episode ${ep_no}"
-    [ -n "$dub_audio" ] && _title="$_title [sub video + dub audio]"
+    [ "$is_dub" = 1 ] && [ -n "$sub_line" ] && [ -n "$sub_file" ] && _title="$_title [dub + sub subtitles]"
 
     # wait for the previous player to close (only mpv: not a sync job)
     [ -n "$mpv_pid" ] && wait "$mpv_pid" 2>/dev/null
@@ -868,11 +819,9 @@ ${origin:+Origin: $origin
     start_sync
     # shellcheck disable=SC2086
     set -- --referrer="$refr" ${_hdr:+"$_hdr"} ${_hls_flag:+"$_hls_flag"} \
-        ${dub_audio:+--audio-file="$dub_audio"} ${_sub_audio:+--audio-file="$_sub_audio"} \
-        ${sub_link:+--sub-file="$sub_link"} \
-        ${audio_delay:+--audio-delay="$audio_delay"} --script="$lua_script" \
+        ${audio_link:+--audio-file="$audio_link"} ${sub_file:+--sub-file="$sub_file"} \
+        ${sub_delay:+--sub-delay="$sub_delay"} --script="$lua_script" \
         ${sync_map:+--script-opts-append=ani-subdub-map="$sync_map"} \
-        ${dub_audio:+--script-opts-append=ani-subdub-dub=1} \
         $player_extra_flags --force-media-title="$_title" "$video_link"
     if [ "$no_detach" = 1 ] || [ -n "$_range" ]; then
         mpv "$@"
@@ -951,10 +900,10 @@ while cmd=$(printf "next\nreplay\nprevious\nselect\nchange_server\nquit" | nth "
         select) ep_no=$(printf "%s\n" "$ep_list" | nth "Select episode: " "$menu_multi_flag") ;;
         change_server)
             # the choice sticks for the next episodes too (like -s and -q)
-            _choice="$(printf "%s\n" "$sub_links" | sed 's| >.*||' | nl -w 2 | sed 's/^[[:space:]]//' |
-                menu "Select sub stream: " "" "$menu_extra_flags" | cut -d ' ' -f 1)"
+            _choice="$(printf "%s\n" "$play_links" | sed 's| >.*||' | nl -w 2 | sed 's/^[[:space:]]//' |
+                menu "Select stream: " "" "$menu_extra_flags" | cut -d ' ' -f 1)"
             [ -z "$_choice" ] && continue
-            _cl="$(printf "%s\n" "$sub_links" | sed -n "${_choice}p")"
+            _cl="$(printf "%s\n" "$play_links" | sed -n "${_choice}p")"
             quality="$(printf "%s" "$_cl" | cut -d ' ' -f 1)"
             server="$(printf "%s" "$_cl" | cut -d ' ' -f 2)"
             ;;

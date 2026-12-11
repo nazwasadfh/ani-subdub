@@ -1,8 +1,8 @@
 <h1 align="center">ani-subdub</h1>
 
 <p align="center">
-  <b>Subbed video. Dubbed audio. One mpv window.</b><br>
-  A tiny companion for <a href="https://github.com/pystardust/ani-cli">ani-cli</a> that streams the video and subtitles of the sub release together with the audio of the dub.
+  <b>Dubbed episode. Full English subtitles. One mpv window.</b><br>
+  A tiny companion for <a href="https://github.com/pystardust/ani-cli">ani-cli</a> that streams the dub release with the subtitles of the sub release.
 </p>
 
 <p align="center">
@@ -15,37 +15,36 @@
 
 ## why this?
 
-Why not? It uses ani-cli under the hood. Dub releases are often re-encoded, cropped or come without the full English subtitles,
-and sub releases only carry Japanese audio. `ani-subdub` takes the best of both:
+Why not? It uses ani-cli under the hood. Dub releases usually come without the full
+English subtitles (signs, songs, the original translation), and sub releases only carry
+Japanese audio. `ani-subdub` plays the dub and adds the sub release's subtitles:
 
-| From the **sub** release | From the **dub** release |
+| From the **dub** release | From the **sub** release |
 | ------------------------ | ------------------------ |
-| video (in the quality you choose) | English audio |
-| English subtitles | |
+| video (in the quality you choose) | English subtitles |
+| English audio | |
 
-Nothing is downloaded. mpv streams everything, and both audio tracks remain
-in the track menu, so you can switch back to Japanese at any time (`#` in mpv).
+The picture and the voices come from the same release, so the dub is always in sync.
+Only the subtitle file is downloaded (a few dozen KB); the video is streamed.
 
 ## Features
 
-- **Streaming only.** No temporary files and no ffmpeg remuxing.
-- **Smart sub + dub pairing.** The sub and dub streams are chosen as a pair that can be
-  played together: the same referer/origin (mpv can send only one), preferably on the
-  same server. If the preferred sub server has no usable dub, another server is used,
-  and you are told about it.
-  For the dub, the lightest stream is taken, because only its audio is used.
+- **Lip sync is never off.** The dub's own video and audio are played together.
+- **Subtitles from any host.** The subtitle file is fetched with the headers of the
+  sub release's host, so it doesn't matter that mpv can send only one referer/origin.
+  Its real format (ASS, VTT, SRT) is detected from the content, not the disguised
+  file name.
 - **Fake dub detection.** Some servers return the original-audio stream under "dub".
   Those streams are skipped.
-- **Automatic dub sync.** The sub and dub releases are not always the same cut: a dub
-  can start with a logo or have a few seconds added here and there. With ffmpeg
-  installed, the offset is measured while you watch and corrected as it changes
-  (see [Dub sync](#dub-sync)). Without ffmpeg you get a warning when the lengths
-  differ. You can always fine-tune with `-a <seconds>` or `ctrl++` / `ctrl+-` in mpv.
-- **Dub audio is selected by default**, even when your `mpv.conf` sets `alang=jpn`.
+- **Automatic subtitle sync.** The sub and dub releases are not always the same cut:
+  a dub can start with a logo or have a few seconds added here and there. With ffmpeg
+  installed, the offset is measured while you watch and the subtitles are shifted as
+  it changes (see [Subtitle sync](#subtitle-sync)). Without ffmpeg you get a warning
+  when the lengths differ. You can always fine-tune with `-d <seconds>` or `z` / `Z` in mpv.
+- **The added subtitles are selected by default**, even when your `mpv.conf` sets `slang`.
 - **Shares ani-cli's history**, so `ani-cli -c` keeps working.
-- **Never silent.** The original audio is always loaded as a second track. If an
-  episode has no dub, or no dub that works with the sub stream, you get the original
-  audio and a warning.
+- If an episode has no dub, the sub version is played with its own subtitles, and you
+  get a warning.
 - The fzf, rofi and dmenu menus, episode ranges and the next/previous/replay loop work as in ani-cli.
 
 ## Requirements
@@ -53,7 +52,7 @@ in the track menu, so you can switch back to Japanese at any time (`#` in mpv).
 - [ani-cli](https://github.com/pystardust/ani-cli) (tested with 5.2.1)
 - [mpv](https://mpv.io) (tested with 0.42)
 - `curl`, `sed`, `grep`, `awk`, and `fzf` (or `rofi` / `dmenu`)
-- optional: [ffmpeg](https://ffmpeg.org) for the automatic dub sync
+- optional: [ffmpeg](https://ffmpeg.org) for the automatic subtitle sync
 
 ## Installation
 
@@ -117,8 +116,8 @@ anime frieren                             # search, pick a show and an episode
 anime frieren -e 1                        # straight to episode 1
 anime -S 1 -e 2-3 frieren                 # first search result, episodes 2 to 3
 anime -s HD-1 -q 720p blue lock -e 5      # preferred server and quality
-anime -a 0.4 frieren -e 1                 # shift the dub audio by 0.4 s
-anime --debug -S 1 frieren -e 1           # print the chosen links and dub offsets, play nothing
+anime -d 0.4 frieren -e 1                 # show the subtitles 0.4 s later
+anime --debug -S 1 frieren -e 1           # print the chosen links and subtitle offsets, play nothing
 ```
 
 | Option | Description |
@@ -126,14 +125,14 @@ anime --debug -S 1 frieren -e 1           # print the chosen links and dub offse
 | `-e`, `--episode`, `-r`, `--range` | Episode, range (`5-8`), list (`"5 6"`) or `-1` for the latest |
 | `-S`, `--select-nth <n>` | Take the n-th search result |
 | `-q`, `--quality <q>` | `best` (default), `worst`, `1080p`, `720p`, ... |
-| `-s`, `--server <name>` | Preferred server for the sub stream (`HD-1`, `VidPlay`, ...) |
-| `-a`, `--audio-delay <sec>` | Shift the dub audio (negative values are allowed) |
+| `-s`, `--server <name>` | Preferred server (`HD-1`, `VidPlay`, ...) |
+| `-d`, `--sub-delay <sec>` | Shift the subtitles (negative values are allowed) |
 | `--no-subs` | Don't load subtitles |
-| `--no-sync` | Don't measure and correct the dub offset |
+| `--no-sync` | Don't measure and correct the subtitle offset |
 | `--no-detach` | Keep mpv in the foreground |
 | `--no-history` | Don't write to ani-cli's history |
 | `--rofi`, `--dmenu` | Use another menu instead of fzf |
-| `--debug` | Show the chosen links and the measured dub offsets instead of playing |
+| `--debug` | Show the chosen links and the measured subtitle offsets instead of playing |
 | `--check` | Check compatibility with the installed ani-cli and exit |
 | `-U`, `--update` | Update ani-cli and ani-subdub |
 | `-V`, `--version` | Show the ani-subdub and ani-cli versions |
@@ -149,43 +148,34 @@ from your installed `ani-cli` (the section from `# UI` to `# PLAYING`). When ani
 fixes its scraper, this tool gets the fix with the next ani-cli update.
 
 ```
-miruro_media <ep> sub  ──►  video + subtitles ─┐
-                                               ├──►  mpv --audio-file=<dub> --sub-file=<subs> <video>
-miruro_media <ep> dub  ──►  audio only ────────┘
+miruro_media <ep> dub  ──►  video + audio ──────────────────────────┐
+                                                                     ├──►  mpv --sub-file=<subs> <dub video>
+miruro_media <ep> sub  ──►  subtitles ──► curl (sub host headers) ──┘
 ```
 
-mpv sends one referer and origin for every file it opens, and the streaming hosts
-check them on the playlist and on every segment. A dub from a host that expects other
-headers would play silently. So the streams are paired in three steps:
+1. The dub streams are ranked by `-s` and `-q`, and the best one is played as it is.
+2. The subtitles are taken from a sub stream, preferably on the same server as the dub
+   (more likely the same cut). They are downloaded with that stream's referer/origin,
+   which the hosts check, and saved in `~/.cache/ani-subdub` (deleted after a day).
+3. A small Lua script selects the added subtitles and applies the measured offsets.
 
-1. Go through the sub streams in order of preference (`-s`, `-q`, has subtitles) and
-   take the first one with a dub that uses the same referer/origin (preferably on the
-   same server).
-2. If there is none, test with `curl` whether one set of headers works for both a sub
-   stream and a dub stream (playlist and first segment). This search stops after 40 s.
-3. If nothing works, play the sub stream with its original audio and show a warning.
+### Subtitle sync
 
-The dub audio is loaded first and the original audio second. A small Lua script selects
-the dub; the original stays one key press away (`#`).
-
-### Dub sync
-
-mpv aligns the video and the dub at their start. That is not enough when the dub
-release is a different cut. For example, a dub may begin with an 8-second logo and
-gain 2 more seconds at a few scene changes, ending 15 seconds longer than the sub.
+The subtitles are timed for the sub release. That is not enough when the dub release
+is a different cut. For example, a dub may begin with an 8-second logo and gain 2 more
+seconds at a few scene changes, ending 15 seconds longer than the sub.
 
 The music and sound effects are the same in both versions. With ffmpeg installed,
 ani-subdub compares the loudness of the original audio with the dub's every two
 minutes and finds the shift where they match. A shift is used only when two separate
 measures (loudness and its rises) agree. Where the shift changes, the change is
-narrowed down to about 20 seconds. A small Lua script then sets mpv's audio delay for
-the dub track as the episode plays. When the delay grows, mpv holds the picture for
-the extra dub seconds, so no dialogue is lost.
+narrowed down to about 20 seconds. The Lua script then sets mpv's subtitle delay as
+the episode plays.
 
 - If the lengths already differ, the offset at the start is measured before mpv
   starts (a few seconds longer startup). The rest is measured in the background.
 - If the lengths match, the start, middle and end are checked, and that is all.
-- Your own `-a` and `ctrl++` / `ctrl+-` adjustments are kept on top.
+- Your own `-d` and `z` / `Z` adjustments are kept on top.
 - `--debug` prints the measured offsets. `--no-sync` turns this off.
 
 ### Compatibility check
@@ -197,7 +187,7 @@ and a few more. If any of them changed after an
 ani-cli update, it stops and tells you exactly what:
 
 ```
-The installed ani-cli (5.3.0, /usr/bin/ani-cli) is not compatible with ani-subdub 0.4.0.
+The installed ani-cli (5.3.0, /usr/bin/ani-cli) is not compatible with ani-subdub 0.5.0.
 ani-cli changed its internals. What no longer matches:
   - [func] miruro_episodes()
   - [format] link line: <quality> <server> >video|referer|origin|hls|audio|subs (2/2)
@@ -212,14 +202,14 @@ the check fails.
 
 ## Limitations
 
-- If the dub is only available as a full video stream, mpv also downloads its video
-  segments (it uses only the audio). The lowest dub quality is used to keep this small.
-- If an episode's dub exists only on hosts that need different headers than every
-  sub stream, the dub can't be played (mpv has no per-file headers). You get the
-  original audio and a warning instead of silence.
-- The dub sync corrects the change points to within about 20 seconds, so for a
-  few seconds around a change the dub can still be off. It also downloads extra
-  stream data in the background (more when the dub has no separate audio track).
+- The picture is the dub release's. If it is a lower quality or a cropped encode,
+  that is what you see.
+- The Japanese audio is not loaded. Use `ani-cli` for the sub version.
+- If the sub release has its subtitles burned into the video (no separate file),
+  the dub's own subtitles are used if it has any, else none, with a warning.
+- The subtitle sync corrects the change points to within about 20 seconds, so for a
+  few seconds around a change the subtitles can still be off. It also downloads extra
+  stream data in the background.
 - It depends on ani-cli's internal layout. If a future version changes it, the
   compatibility check stops it with a clear message until ani-subdub is updated.
 
