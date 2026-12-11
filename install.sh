@@ -1,7 +1,7 @@
 #!/bin/sh
 # ani-subdub installer
 #
-#   curl -fsSL https://raw.githubusercontent.com/nazwasadfh/ani-subdub/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/nazwasadfh/anime/main/install.sh | sh
 #
 # 1. requires ani-cli to be installed
 # 2. updates ani-cli (sudo ani-cli -U)
@@ -16,7 +16,7 @@
 
 set -u
 
-repo="nazwasadfh/ani-subdub"
+repo="nazwasadfh/anime"
 raw="${ANI_SUBDUB_RAW:-https://raw.githubusercontent.com/$repo/main}"
 bin_dir="${BIN_DIR:-/usr/local/bin}"
 link_name="anime"

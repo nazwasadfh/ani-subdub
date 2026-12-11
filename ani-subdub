@@ -21,7 +21,7 @@
 # Parts adapted from ani-cli (https://github.com/pystardust/ani-cli), GPL-3.0.
 
 version_number="0.5.0"
-repo="nazwasadfh/ani-subdub"
+repo="nazwasadfh/anime"
 repo_raw="${ANI_SUBDUB_RAW:-https://raw.githubusercontent.com/$repo/main}"
 
 die() {

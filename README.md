@@ -59,7 +59,7 @@ Only the subtitle file is downloaded (a few dozen KB); the video is streamed.
 Install [ani-cli](https://github.com/pystardust/ani-cli#install) first, then:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/nazwasadfh/ani-subdub/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/nazwasadfh/anime/main/install.sh | sh
 ```
 
 No clone is needed. The installer:
@@ -74,14 +74,14 @@ For installing ani-subdub itself, `sudo` is used only if you can't write to the 
 To install it somewhere else, e.g. into your home directory:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/nazwasadfh/ani-subdub/main/install.sh | BIN_DIR="$HOME/.local/bin" sh
+curl -fsSL https://raw.githubusercontent.com/nazwasadfh/anime/main/install.sh | BIN_DIR="$HOME/.local/bin" sh
 ```
 
 The ani-cli update still uses `sudo`. To skip it (and install without root at all), add
 `--skip-ani-cli-update`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/nazwasadfh/ani-subdub/main/install.sh | BIN_DIR="$HOME/.local/bin" sh -s -- --skip-ani-cli-update
+curl -fsSL https://raw.githubusercontent.com/nazwasadfh/anime/main/install.sh | BIN_DIR="$HOME/.local/bin" sh -s -- --skip-ani-cli-update
 ```
 
 The installer never overwrites an existing `anime` command that isn't ani-subdub.
@@ -97,7 +97,7 @@ This runs `sudo ani-cli -U`, updates ani-subdub, then runs the compatibility che
 ### Uninstalling
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/nazwasadfh/ani-subdub/main/install.sh | sh -s -- --uninstall
+curl -fsSL https://raw.githubusercontent.com/nazwasadfh/anime/main/install.sh | sh -s -- --uninstall
 ```
 
 This removes `ani-subdub` and the `anime` shortcut. ani-cli is left untouched.
