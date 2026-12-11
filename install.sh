@@ -8,7 +8,9 @@
 # 3. installs ani-subdub to $BIN_DIR (default /usr/local/bin)
 # 4. creates the `anime` shortcut next to it
 #
-# Uninstall: curl -fsSL .../install.sh | sh -s -- --uninstall
+# Options (after `sh -s --`):
+#   --uninstall              remove ani-subdub and the shortcut
+#   --skip-ani-cli-update    do not run `sudo ani-cli -U`
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -56,7 +58,14 @@ uninstall() {
     exit 0
 }
 
-[ "${1:-}" = "--uninstall" ] && uninstall
+update_ani_cli=1
+for _arg in "$@"; do
+    case "$_arg" in
+        --uninstall) uninstall ;;
+        --skip-ani-cli-update) update_ani_cli=0 ;;
+        *) die "unknown option: $_arg" ;;
+    esac
+done
 
 # 1. ani-cli must be there
 ani_cli="${ANI_CLI_PATH:-$(command -v ani-cli || true)}"
@@ -69,19 +78,30 @@ for _dep in mpv fzf; do
 done
 
 # 2. update ani-cli
-info "Updating ani-cli ($ani_cli)"
-command -v patch >/dev/null || warn "'patch' is missing, ani-cli -U will fail"
-as_root "$ani_cli" -U || warn "ani-cli update failed; continuing with the installed version"
+if [ "$update_ani_cli" = 1 ]; then
+    info "Updating ani-cli ($ani_cli)"
+    command -v patch >/dev/null || warn "'patch' is missing, ani-cli -U will fail"
+    as_root "$ani_cli" -U || warn "ani-cli update failed; continuing with the installed version"
+else
+    info "Skipping the ani-cli update"
+fi
 
 # 3. install ani-subdub
 tmp="$(mktemp)" || die "mktemp failed"
-trap 'rm -f "$tmp"' EXIT INT HUP TERM
+trap 'rm -f "$tmp"' EXIT
+trap 'exit 130' INT HUP TERM
 info "Downloading ani-subdub"
 curl -fsSL "$raw/ani-subdub" -o "$tmp" || die "could not download $raw/ani-subdub"
 head -n 1 "$tmp" | grep -q '^#!/bin/sh' && grep -q '^version_number=' "$tmp" ||
     die "the downloaded file is not ani-subdub"
 
-[ -d "$bin_dir" ] || as_owner "$(dirname "$bin_dir")" mkdir -p "$bin_dir"
+if [ ! -d "$bin_dir" ]; then
+    # sudo only if the nearest existing parent is not writable (else e.g. a
+    # missing ~/.local would make ~/.local/bin owned by root)
+    _parent="$(dirname "$bin_dir")"
+    while [ ! -d "$_parent" ]; do _parent="$(dirname "$_parent")"; done
+    as_owner "$_parent" mkdir -p "$bin_dir"
+fi
 info "Installing to $bin_dir/ani-subdub"
 as_owner "$bin_dir" install -m 755 "$tmp" "$bin_dir/ani-subdub" || die "could not write $bin_dir/ani-subdub"
 
